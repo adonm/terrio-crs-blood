@@ -812,6 +812,15 @@ pub enum Projection {
     Eck4(Eck4)
     Natearth
     Moll(Moll)
+    ObTran(ObTran)
+    Tmerczoned(Tmerczoned)
+    Gnom(Gnom)
+    Vandg(Vandg)
+    Wintri(Wintri)
+    Wink1(Wink1)
+    Wink2(Wink2)
+    Gall
+    Gstmerc(Gstmerc)
 }
 
 pub fn Projection.method_name(p: Projection) -> str {
@@ -851,6 +860,15 @@ pub fn Projection.method_name(p: Projection) -> str {
                 "moll"
             }
         }
+        .ObTran(_) => "ob_tran"
+        .Tmerczoned(_) => "tmerczoned"
+        .Gnom(_) => "gnom"
+        .Vandg(_) => "vandg"
+        .Wintri(_) => "wintri"
+        .Wink1(_) => "wink1"
+        .Wink2(_) => "wink2"
+        .Gall => "gall"
+        .Gstmerc(_) => "gstmerc"
     }
 }
 
@@ -883,6 +901,15 @@ pub fn Projection.fwd(p: Projection, lam: f64, phi: f64) -> Option<Point2> {
         .Eck4(e) => Eck4.fwd(e, lam, phi)
         .Natearth => natearth_fwd(lam, phi)
         .Moll(m) => Moll.fwd(m, lam, phi)
+        .ObTran(ob) => ObTran.fwd(ob, lam, phi)
+        .Tmerczoned(tz) => Tmerczoned.fwd(tz, lam, phi)
+        .Gnom(g) => Gnom.fwd(g, lam, phi)
+        .Vandg(v) => Vandg.fwd(v, lam, phi)
+        .Wintri(w) => Wintri.fwd(w, lam, phi)
+        .Wink1(w) => Wink1.fwd(w, lam, phi)
+        .Wink2(w) => Wink2.fwd(w, lam, phi)
+        .Gall => gall_fwd(lam, phi)
+        .Gstmerc(g) => Gstmerc.fwd(g, lam, phi)
     }
 }
 
@@ -915,6 +942,15 @@ pub fn Projection.inv(p: Projection, x: f64, y: f64) -> Option<Point2> {
         .Eck4(e) => Eck4.inv(e, x, y)
         .Natearth => natearth_inv(x, y)
         .Moll(m) => Moll.inv(m, x, y)
+        .ObTran(ob) => ObTran.inv(ob, x, y)
+        .Tmerczoned(tz) => Tmerczoned.inv(tz, x, y)
+        .Gnom(g) => Gnom.inv(g, x, y)
+        .Vandg(v) => Vandg.inv(v, x, y)
+        .Wintri(w) => Wintri.inv(w, x, y)
+        .Wink1(w) => Wink1.inv(w, x, y)
+        .Wink2(w) => Wink2.inv(w, x, y)
+        .Gall => gall_inv(x, y)
+        .Gstmerc(g) => Gstmerc.inv(g, x, y)
     }
 }
 
@@ -1033,6 +1069,29 @@ pub fn Projection.eq_approx(a: Projection, b: Projection) -> bool {
         (.Natearth, .Natearth) => true
         (.Moll(x), .Moll(y)) =>
             approx_eq(x.cx, y.cx, 1e-11) && approx_eq(x.cy, y.cy, 1e-11) && approx_eq(x.cp, y.cp, 1e-11)
+        (.ObTran(x), .ObTran(y)) =>
+            approx_eq(x.rot.sphip, y.rot.sphip, 1e-11)
+                && approx_eq(x.rot.cphip, y.rot.cphip, 1e-11)
+                && approx_eq(x.rot.lamp, y.rot.lamp, 1e-11)
+                && Projection.eq_approx(x.link.get(), y.link.get())
+        (.Tmerczoned(x), .Tmerczoned(y)) =>
+            approx_eq(x.tmerc.qn, y.tmerc.qn, 1e-11)
+                && approx_eq(x.tmerc.zb, y.tmerc.zb, 1e-11)
+                && approx_eq(x.tmerc.cgb[0], y.tmerc.cgb[0], 1e-12)
+                && approx_eq(x.width, y.width, 1e-11)
+                && approx_eq(x.offset, y.offset, 1e-12)
+        (.Gnom(x), .Gnom(y)) => x.mode == y.mode && approx_eq(x.phi0, y.phi0, 1e-11)
+        (.Vandg(x), .Vandg(y)) => x.over == y.over && approx_eq(x.r, y.r, 1e-12)
+        (.Wintri(x), .Wintri(y)) => approx_eq(x.cosphi1, y.cosphi1, 1e-11)
+        (.Wink1(x), .Wink1(y)) => approx_eq(x.cosphi1, y.cosphi1, 1e-11)
+        (.Wink2(x), .Wink2(y)) => approx_eq(x.cosphi1, y.cosphi1, 1e-11)
+        (.Gall, .Gall) => true
+        (.Gstmerc(x), .Gstmerc(y)) =>
+            approx_eq(x.e, y.e, 1e-12)
+                && approx_eq(x.c, y.c, 1e-11)
+                && approx_eq(x.n1, y.n1, 1e-11)
+                && approx_eq(x.n2, y.n2, 1e-11)
+                && approx_eq(x.ys, y.ys, 1e-11)
         _ => false
     }
 }

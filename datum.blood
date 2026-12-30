@@ -83,7 +83,7 @@ pub enum Step {
         inv: bool
     }
     ZFlip
-    GridPending { kind: str, grids: str, inv: bool }
+    GridPending { kind: str, grids: str, multiplier: f64, inv: bool }
 }
 
 /// A datum transformation to WGS 84 with area-of-use bounds and metadata.
@@ -392,6 +392,95 @@ pub fn DatumOp.apply(op: DatumOp, pt: Vec3, epoch: Option<f64>, reverse: bool) -
     .Some(cur)
 }
 
+priv fn apply_grid_step(
+    kind: str,
+    grid_list: str,
+    multiplier: f64,
+    v: Vec3,
+    dir: Direction,
+    grids: Map<str, terrio_crs.grid.ShiftGrid>,
+) -> Option<Vec3> {
+    if kind != "hgridshift" && kind != "vgridshift" {
+        return .None
+    }
+    let seen_any = false
+    let all_optional = true
+    let any_found = false
+    for raw in grid_list.split(",") {
+        let tok = raw.trim()
+        if tok.is_empty() {
+            continue
+        }
+        seen_any = true
+        let is_opt = tok.starts_with("@")
+        if !is_opt {
+            all_optional = false
+        }
+        let name = if is_opt {
+            let tail: view str = tok[1..]
+            tail.to_owned()
+        } else {
+            tok
+        }
+        if name == "null" {
+            return .Some(v)
+        }
+        if grids.get_view(name) is .Some(gv) {
+            any_found = true
+            if kind == "vgridshift" {
+                if gv.kind != .Vertical {
+                    return .None
+                }
+                if terrio_crs.grid.ShiftGrid.apply_vertical(gv, v.x, v.y, v.z, multiplier, dir) is .Some(nz) {
+                    return .Some(Vec3 { x: v.x, y: v.y, z: nz })
+                }
+            } else {
+                if gv.kind != .Horizontal {
+                    return .None
+                }
+                if terrio_crs.grid.ShiftGrid.apply_horizontal(gv, v.x, v.y, dir) is .Some(p) {
+                    return .Some(Vec3 { x: p.x, y: p.y, z: v.z })
+                }
+            }
+        } else if !is_opt {
+            return .None
+        }
+    }
+    if seen_any && all_optional && !any_found { .Some(v) } else { .None }
+}
+
+/// Apply all steps of a `DatumOp`, resolving any `GridPending` steps from `grids`.
+pub fn DatumOp.apply_with_grids(
+    op: DatumOp,
+    pt: Vec3,
+    epoch: Option<f64>,
+    dir: Direction,
+    grids: Map<str, terrio_crs.grid.ShiftGrid>,
+) -> Option<Vec3> {
+    let reverse = dir is .Inverse
+    let cur = pt
+    let keep_z = op.keeps_height
+    let saved_z = pt.z
+    let n = op.steps.len()
+    for step in 0u64..n {
+        let idx = if reverse { n - 1 - step } else { step }
+        let st = op.steps[idx]
+        let next_opt = match st {
+            .GridPending { kind, grids: gl, multiplier, inv } => {
+                let sdir: Direction = if inv != reverse { .Inverse } else { .Forward }
+                apply_grid_step(kind, gl, multiplier, cur, sdir, grids)
+            }
+            _ => step_apply(st, cur, epoch, reverse)
+        }
+        let .Some(next) = next_opt else { return .None }
+        cur = next
+    }
+    if keep_z {
+        cur = Vec3 { x: cur.x, y: cur.y, z: saved_z }
+    }
+    .Some(cur)
+}
+
 // -----------------------------------------------------------------------------
 // Parser for `;`-separated step pipelines in `epsg.tsv`
 // -----------------------------------------------------------------------------
@@ -591,7 +680,8 @@ priv fn parse_steps_inner(spec: str) -> Option<Vec<Step>> fails { BadStepParam }
             }
             "hgridshift" | "vgridshift" | "gridshift" | "xyzgridshift" | "deformation" => {
                 let grids = step_str(m, "grids") ?? ""
-                out.push(.GridPending { kind: name, grids, inv })
+                let multiplier = step_f64(m, "multiplier")? ?? 1.0
+                out.push(.GridPending { kind: name, grids, multiplier, inv })
             }
             _ => return .None
         }
