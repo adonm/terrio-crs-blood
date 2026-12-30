@@ -171,8 +171,9 @@ test "property: Helmert 7-parameter datum transform round-trips in 3D" (seed: u6
     let lon = -6.0 + tape.pick(8000).to_f64() * 0.001
     let lat = 50.0 + tape.pick(9000).to_f64() * 0.001
     let z = -50.0 + tape.pick(2000).to_f64() * 0.5
-    let to_bng = Transform.from_specs("EPSG:4326", "EPSG:27700")?
-    let to_wgs = Transform.from_specs("EPSG:27700", "EPSG:4326")?
+    let osgb_3d = "+proj=tmerc +lat_0=49 +lon_0=-2 +k=0.9996012717 +x_0=400000 +y_0=-100000 +datum=OSGB36 +units=m"
+    let to_bng = Transform.from_specs("EPSG:4326", osgb_3d)?
+    let to_wgs = Transform.from_specs(osgb_3d, "EPSG:4326")?
     let p = Transform.transform_3d(to_bng, lon, lat, z)?
     let back = Transform.transform_3d(to_wgs, p.x, p.y, p.z)?
     assert_near(back.x, lon, 1e-8)
@@ -431,8 +432,16 @@ test "Crs.equivalent and authority axis order options" {
         .Approximate,
         terrio_crs.datum.Vec3 { x: 1_000_000.0, y: 0.0, z: 0.0 },
     )
-    let crs_p0 = Crs { towgs84: .Some(h_origin.clone()), ..base_wgs.clone() }
-    let crs_p1 = Crs { towgs84: .Some(h_shifted), ..base_wgs.clone() }
+    let crs_p0 = Crs {
+        datum_code: 0
+        ops: [terrio_crs.datum.DatumOp.from_towgs84(base_wgs.ell, h_origin.clone())]
+        ..base_wgs.clone()
+    }
+    let crs_p1 = Crs {
+        datum_code: 0
+        ops: [terrio_crs.datum.DatumOp.from_towgs84(base_wgs.ell, h_shifted)]
+        ..base_wgs.clone()
+    }
     assert !Crs.equivalent(crs_p0, crs_p1)
     // Compensating translation for the shifted pivot produces an identical affine transform.
     let z_rot = terrio_crs.math.SEC_TO_RAD
@@ -450,18 +459,415 @@ test "Crs.equivalent and authority axis order options" {
     assert_near(a0.x, a2.x, 1e-6)
     assert_near(a0.y, a2.y, 1e-6)
     assert_near(a0.z, a2.z, 1e-6)
-    let crs_p2 = Crs { towgs84: .Some(h_comp), ..base_wgs }
+    let crs_p2 = Crs {
+        datum_code: 0
+        ops: [terrio_crs.datum.DatumOp.from_towgs84(base_wgs.ell, h_comp)]
+        ..base_wgs
+    }
     assert Crs.equivalent(crs_p0, crs_p2)
 
     let wgs = Crs.from_epsg(4326)?
     let merc = Crs.from_epsg(3857)?
     assert Crs.has_north_east_axis_order(wgs)
     assert !Crs.has_north_east_axis_order(merc)
-    let tf_auth = Transform.with_options(wgs, merc, TransformOptions { always_xy: false })
+    let tf_auth = Transform.with_options(wgs, merc, TransformOptions { always_xy: false, allow_ballpark: true })
     // With always_xy=false, EPSG:4326 takes (lat, lon)
     let p = Transform.transform_2d(tf_auth, 37.7749, -122.4194)?
     assert_near(p.x, -13627665.271218073, 1e-6)
     assert_near(p.y, 4547675.354340558, 1e-6)
+}
+
+test "embedded EPSG catalog loads 8545 CRSs, 5518 ops, and 585 compounds" {
+    let cat = terrio_crs.epsg.EpsgCatalog.load()?
+    assert terrio_crs.epsg.EpsgCatalog.crs_count(cat) == 8545
+    assert terrio_crs.epsg.EpsgCatalog.op_count(cat) == 5518
+    assert terrio_crs.epsg.EpsgCatalog.compound_count(cat) == 585
+
+    // Verify batch lookup via preloaded catalog across global EPSG codes
+    let wgs = Crs.from_epsg_with_catalog(cat, 4326)?
+    let ca = Crs.from_epsg_with_catalog(cat, 2227)?
+    let jp = Crs.from_epsg_with_catalog(cat, 6677)?
+    let au = Crs.from_epsg_with_catalog(cat, 7855)?
+    let ai = Crs.from_epsg_with_catalog(cat, 2000)?
+
+    let p_ca = Transform.transform_2d(Transform.new(wgs, ca), -122.4194, 37.7749)?
+    assert_near(p_ca.x, 6006957.098431595, 1e-3)
+    assert_near(p_ca.y, 2110309.1814640393, 1e-3)
+
+    let p_jp = Transform.transform_2d(Transform.new(wgs, jp), 139.6917, 35.6895)?
+    assert_near(p_jp.x, -12818.777026406508, 1e-3)
+    assert_near(p_jp.y, -34439.1888322786, 1e-3)
+
+    let p_au = Transform.transform_2d(Transform.new(wgs, au), 149.1300, -35.2809)?
+    assert_near(p_au.x, 693714.4344860273, 1e-3)
+    assert_near(p_au.y, 6093725.1846539695, 1e-3)
+
+    let p_ai = Transform.transform_2d(Transform.new(wgs, ai), -63.05, 18.22)?
+    assert_near(p_ai.x, 288860.37025680696, 1e-3)
+    assert_near(p_ai.y, 2015021.2225196701, 1e-3)
+}
+
+test "compound CRS (EPSG:7415, EPSG:8700, EPSG:9289) and geocentric XYZ (EPSG:4978) round-trip" {
+    // EPSG:7415 (Amersfoort / RD New + NAP height) -> EPSG:4326 (2D geographic):
+    // vertical units are metres and no geoid shift is applied, matching PROJ/terrio v0.16.1.
+    let tf_comp = Transform.from_specs("EPSG:7415", "EPSG:4326")?
+    let p = Transform.transform_3d(tf_comp, 122096.81, 486744.86, 12.5)?
+    assert_near(p.x, 4.9041, 1e-4)
+    assert_near(p.y, 52.3676, 1e-4)
+    assert_near(p.z, 12.5, 1e-6)
+    let info_7415 = format_crs_info(tf_comp.src)
+    assert info_7415.contains("vertical datum shift not applied")
+
+    // Vertical unit conversion (ft -> m) on EPSG:8700 (NAD83 / Arizona East (ft) + NAVD88 height (ft))
+    let tf_ft = Transform.from_specs("EPSG:8700", "EPSG:4326")?
+    let p_ft = Transform.transform_3d(tf_ft, 700000.0, 900000.0, 100.0)?
+    assert_near(p_ft.z, 30.48, 1e-6)
+
+    // Depth orientation sign flip (down -> up) on EPSG:9289 (ETRS89 + LAT-NLD depth)
+    let tf_depth = Transform.from_specs("EPSG:9289", "EPSG:4326")?
+    let p_depth = Transform.transform_3d(tf_depth, 4.9, 52.4, 25.0)?
+    assert_near(p_depth.z, -25.0, 1e-6)
+    let tf_depth_inv = Transform.from_specs("EPSG:4326", "EPSG:9289")?
+    let p_depth_back = Transform.transform_3d(tf_depth_inv, p_depth.x, p_depth.y, p_depth.z)?
+    assert_near(p_depth_back.z, 25.0, 1e-6)
+
+    let tf_xyz = Transform.from_specs("EPSG:4326", "EPSG:4978")?
+    let xyz = Transform.transform_3d(tf_xyz, -122.4194, 37.7749, 100.0)?
+    let tf_back = Transform.from_specs("EPSG:4978", "EPSG:4326")?
+    let back = Transform.transform_3d(tf_back, xyz.x, xyz.y, xyz.z)?
+    assert_near(back.x, -122.4194, 1e-11)
+    assert_near(back.y, 37.7749, 1e-11)
+    assert_near(back.z, 100.0, 1e-6)
+}
+
+test "catalog op and vertical integrity: zero dropped ops and valid vertical directions" {
+    let cat = terrio_crs.epsg.EpsgCatalog.load()?
+    // Verify all 5,518 datum ops parse cleanly with zero silent drops
+    let op_keys = cat.op_lines.keys_view()
+    assert op_keys.len() == 5518
+    for id in op_keys {
+        let resolved = terrio_crs.epsg.EpsgCatalog.resolve_ops(cat, "$id")?
+        assert resolved.len() == 1
+    }
+    // Verify all 309 vertical CRSs parse cleanly with proper up/down direction counts
+    let vert_keys = cat.vert_lines.keys_view()
+    assert vert_keys.len() == 309
+    let down_count: u64 = 0
+    for id in vert_keys {
+        let .Some(vr) = terrio_crs.epsg.EpsgCatalog.lookup_vertical(cat, id) else {
+            assert false
+            return
+        }
+        assert vr.to_meter > 0.0
+        if vr.down {
+            down_count += 1
+        }
+    }
+    assert down_count == 56
+
+    // Verify all 585 compound CRSs resolve both horizontal and vertical records
+    let comp_keys = cat.comp_lines.keys_view()
+    assert comp_keys.len() == 585
+    for id in comp_keys {
+        let .Some(comp) = terrio_crs.epsg.EpsgCatalog.lookup_compound(cat, id) else {
+            assert false
+            return
+        }
+        assert terrio_crs.epsg.EpsgCatalog.lookup_crs(cat, comp.horizontal).is_some()
+        assert terrio_crs.epsg.EpsgCatalog.lookup_vertical(cat, comp.vertical).is_some()
+    }
+
+    // Verify fast-path EPSG codes match catalog-path transforms (including 27700 height preservation)
+    let fast_codes: Vec<(u32, f64, f64)> = [
+        (32610, -122.4194, 37.7749),
+        (3857, -122.4194, 37.7749),
+        (5070, -96.0, 39.0),
+        (2154, 2.3522, 48.8566),
+        (27700, -0.1276, 51.5074),
+    ]
+    let wgs_fast = Crs.from_epsg(4326)?
+    let wgs_cat = Crs.from_epsg_with_catalog(cat, 4326)?
+    for item in fast_codes {
+        let (code, lon, lat) = item
+        let c_fast = Crs.from_epsg(code)?
+        let c_cat = Crs.from_epsg_with_catalog(cat, code)?
+        let pf = Transform.transform_3d(Transform.new(wgs_fast, c_fast), lon, lat, 10.0)?
+        let pc = Transform.transform_3d(Transform.new(wgs_cat, c_cat), lon, lat, 10.0)?
+        assert_near(pf.x, pc.x, 1e-3)
+        assert_near(pf.y, pc.y, 1e-3)
+        assert_near(pf.z, pc.z, 1e-6)
+    }
+    let bng_fast = Crs.from_epsg(27700)?
+    let bng_cat = Crs.from_epsg_with_catalog(cat, 27700)?
+    let bng_p_fast = Transform.transform_3d(Transform.new(bng_fast, wgs_fast), 530000.0, 180000.0, 10.0)?
+    let bng_p_cat = Transform.transform_3d(Transform.new(bng_cat, wgs_cat), 530000.0, 180000.0, 10.0)?
+    assert_near(bng_p_fast.z, 10.0, 1e-6)
+    assert_near(bng_p_cat.z, 10.0, 1e-6)
+
+    // Confirm zero non-WGS84 catalog CRSs have empty op_ids
+    let crs_keys = cat.crs_lines.keys_view()
+    for id in crs_keys {
+        let .Some(rec) = terrio_crs.epsg.EpsgCatalog.lookup_crs(cat, id) else {
+            assert false
+            return
+        }
+        if rec.datum != 0 && rec.datum != 6326 {
+            assert !rec.op_ids.is_empty()
+        }
+    }
+}
+
+test "grid-only and missing-op datums fail explicitly instead of silently passing through" {
+    let wgs = Crs.from_epsg(4326)?
+    let .Some(grid_steps) = terrio_crs.datum.parse_steps("hgridshift grids=us_noaa_conus.tif") else {
+        assert false
+        return
+    }
+    let grid_op = terrio_crs.datum.DatumOp {
+        name: "grid-only"
+        bounds: [-180.0, -90.0, 180.0, 90.0]
+        accuracy: 0.1
+        offshore: false
+        ballpark: false
+        keeps_height: false
+        has_grid: true
+        steps: grid_steps
+    }
+    let crs_grid_in_ops = Crs {
+        name: "Synthetic Grid-Only Datum"
+        datum_code: 99999
+        ops: [grid_op.clone()]
+        grid_ops: []
+        ..wgs.clone()
+    }
+    let err1 = try Transform.transform_2d(Transform.new(crs_grid_in_ops, wgs), -100.0, 40.0)
+    assert err1.is_err()
+
+    let crs_empty_ops = Crs {
+        name: "Synthetic Missing-Op Datum"
+        datum_code: 99998
+        ops: []
+        grid_ops: [grid_op]
+        ..wgs.clone()
+    }
+    let err2 = try Transform.transform_2d(Transform.new(crs_empty_ops, wgs), -100.0, 40.0)
+    assert err2.is_err()
+    // Empty ops + grid_ops must NOT bypass datum check even against a custom ellipsoid-only PROJ target
+    let custom_wgs = Crs.from_proj("+proj=longlat +ellps=WGS84")?
+    let err2b = try Transform.transform_2d(Transform.new(crs_empty_ops, custom_wgs), -100.0, 40.0)
+    assert err2b.is_err()
+    let err3 = try Transform.transform_2d(Transform.new(wgs, crs_grid_in_ops), -100.0, 40.0)
+    assert err3.is_err()
+
+    // Malformed numeric step parameters are rejected instead of defaulting to zero
+    assert terrio_crs.datum.parse_steps("helmert x=oops").is_none()
+    assert terrio_crs.datum.parse_steps("geogoffset dlon=nan").is_none()
+
+    // EPSG:2009 uses ballpark op 5 by default (matching terrio v0.16.1), and fails when allow_ballpark=false
+    let c2009 = Crs.from_epsg(2009)?
+    let p_bp = Transform.transform_2d(Transform.new(c2009, wgs), 300000.0, 5000000.0)?
+    assert_near(p_bp.x, -58.56103265821595, 1e-6)
+    assert_near(p_bp.y, 45.141913187846804, 1e-6)
+    let tf_no_bp = Transform.with_options(
+        c2009,
+        wgs,
+        TransformOptions { always_xy: true, allow_ballpark: false },
+    )
+    let err_bp = try Transform.transform_2d(tf_no_bp, 300000.0, 5000000.0)
+    assert err_bp.is_err()
+
+    // ops_equivalent must return false when DatumOp.apply fails (never mask failures as equal)
+    let bad_a = Crs { datum_code: 0, ..crs_grid_in_ops.clone() }
+    let bad_b = Crs { datum_code: 0, ..crs_grid_in_ops }
+    assert !Crs.equivalent(bad_a, bad_b)
+}
+
+test "antimeridian area-of-use op selection, +axis= round-trips, and 4D transform" {
+    // Antimeridian-crossing bounds (west=170 > east=-170) contain 175 and -175, but not 0.
+    let .Some(steps_a) = terrio_crs.datum.parse_steps("geogoffset dlon=3600 dlat=0") else { assert false; return }
+    let .Some(steps_b) = terrio_crs.datum.parse_steps("geogoffset dlon=-3600 dlat=0") else { assert false; return }
+    let op_pacific = terrio_crs.datum.DatumOp {
+        name: "pacific-antimeridian"
+        bounds: [170.0, -30.0, -170.0, 30.0]
+        accuracy: 1.0
+        offshore: false
+        ballpark: false
+        keeps_height: false
+        has_grid: false
+        steps: steps_a
+    }
+    let op_global = terrio_crs.datum.DatumOp {
+        name: "global-fallback"
+        bounds: [-180.0, -90.0, 180.0, 90.0]
+        accuracy: 10.0
+        offshore: false
+        ballpark: false
+        keeps_height: false
+        has_grid: false
+        steps: steps_b
+    }
+    assert terrio_crs.datum.DatumOp.contains(op_pacific, 175.0, 0.0)
+    assert terrio_crs.datum.DatumOp.contains(op_pacific, -175.0, 0.0)
+    assert !terrio_crs.datum.DatumOp.contains(op_pacific, 0.0, 0.0)
+
+    let wgs = Crs.from_epsg(4326)?
+    let multi = Crs {
+        name: "Multi-Op Antimeridian Test"
+        datum_code: 99997
+        ops: [op_global.clone(), op_pacific.clone()]
+        ..wgs.clone()
+    }
+    let tf_multi = Transform.new(multi, wgs)
+    // Inside Pacific antimeridian box: picks +1 deg dlon (op_pacific, accuracy 1.0)
+    let p_east = Transform.transform_2d(tf_multi, 175.0, 0.0)?
+    assert_near(p_east.x, 176.0, 1e-6)
+    let p_west = Transform.transform_2d(tf_multi, -175.0, 0.0)?
+    assert_near(p_west.x, -174.0, 1e-6)
+    // Outside Pacific box: picks -1 deg dlon (op_global, accuracy 10.0)
+    let p_atl = Transform.transform_2d(tf_multi, 0.0, 0.0)?
+    assert_near(p_atl.x, -1.0, 1e-6)
+
+    // +axis= explicit orientation matches PROJ / terrio v0.16.1 (unconditional projected axis order) and round-trips
+    let enu_tf = Transform.from_specs("EPSG:4326", "+proj=tmerc +lat_0=0 +lon_0=15 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +axis=enu")?
+    let p_enu = Transform.transform_2d(enu_tf, 16.0, 48.0)?
+    assert_near(p_enu.x, 74624.96247102109, 1e-4)
+    assert_near(p_enu.y, 5318911.573864951, 1e-4)
+
+    let neu_tf = Transform.from_specs("EPSG:4326", "+proj=tmerc +lat_0=0 +lon_0=15 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +axis=neu")?
+    let p_neu = Transform.transform_2d(neu_tf, 16.0, 48.0)?
+    assert_near(p_neu.x, p_enu.y, 1e-6)
+    assert_near(p_neu.y, p_enu.x, 1e-6)
+
+    let wsu_tf = Transform.from_specs("EPSG:4326", "+proj=tmerc +lat_0=0 +lon_0=15 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +axis=wsu")?
+    let p_wsu = Transform.transform_2d(wsu_tf, 16.0, 48.0)?
+    assert_near(p_wsu.x, -p_enu.x, 1e-6)
+    assert_near(p_wsu.y, -p_enu.y, 1e-6)
+
+    let lo31_tf = Transform.from_specs("EPSG:4326", "EPSG:2054")?
+    let p_lo31 = Transform.transform_2d(lo31_tf, 31.0, -29.0)?
+    assert_near(p_lo31.x, 0.0, 1e-4)
+    assert_near(p_lo31.y, 3209269.3238829165, 1e-3)
+
+    let axis_specs: Vec<str> = [
+        "+proj=tmerc +lat_0=0 +lon_0=15 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +axis=enu",
+        "+proj=tmerc +lat_0=0 +lon_0=15 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +axis=neu",
+        "+proj=tmerc +lat_0=0 +lon_0=15 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +axis=wsu",
+        "+proj=tmerc +lat_0=0 +lon_0=15 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +axis=swu",
+    ]
+    for sp in axis_specs {
+        let tf_f = Transform.from_specs("EPSG:4326", sp)?
+        let tf_i = Transform.from_specs(sp, "EPSG:4326")?
+        let xy = Transform.transform_2d(tf_f, 16.0, 48.0)?
+        let back = Transform.transform_2d(tf_i, xy.x, xy.y)?
+        assert_near(back.x, 16.0, 1e-8)
+        assert_near(back.y, 48.0, 1e-8)
+    }
+    let bad_axis = try Crs.from_proj("+proj=tmerc +lat_0=0 +lon_0=15 +datum=WGS84 +axis=xyz")
+    assert bad_axis.is_err()
+
+    // north_east_axes is true for +axis=neu and false for south-first +axis=swu/+axis=seu
+    let c_neu = Crs.from_proj("+proj=tmerc +lat_0=0 +lon_0=15 +datum=WGS84 +axis=neu")?
+    let c_swu = Crs.from_proj("+proj=tmerc +lat_0=0 +lon_0=15 +datum=WGS84 +axis=swu")?
+    assert Crs.has_north_east_axis_order(c_neu)
+    assert !Crs.has_north_east_axis_order(c_swu)
+
+    // Non-finite epoch is rejected by Transform.transform_4d
+    let tf_4d_check = Transform.from_specs("EPSG:4326", "EPSG:3857")?
+    let nan_ep = try Transform.transform_4d(tf_4d_check, 0.0, 0.0, 0.0, std.f64.NAN)
+    assert nan_ep.is_err()
+    let inf_ep = try Transform.transform_4d(tf_4d_check, 0.0, 0.0, 0.0, std.f64.INFINITY)
+    assert inf_ep.is_err()
+
+    // Same-datum PROJ +datum=OSGB36 vs EPSG:4277 (datum 6277) is a zero-shift no-op
+    let tf_osgb_same = Transform.from_specs("+proj=longlat +datum=OSGB36", "EPSG:4277")?
+    let p_osgb = Transform.transform_2d(tf_osgb_same, -1.5, 52.5)?
+    assert_near(p_osgb.x, -1.5, 1e-12)
+    assert_near(p_osgb.y, 52.5, 1e-12)
+
+    // Out-of-area points fall back to the first non-grid op, matching PROJ / terrio v0.16.1
+    let tf_out_4289 = Transform.from_specs("EPSG:4289", "EPSG:4326")?
+    let p_out_4289 = Transform.transform_2d(tf_out_4289, 0.0, 0.0)?
+    assert_near(p_out_4289.x, -0.00006930454923408844, 1e-9)
+    assert_near(p_out_4289.y, 0.0041142248269144515, 1e-9)
+    let tf_out_4600 = Transform.from_specs("EPSG:4600", "EPSG:4326")?
+    let p_out_4600 = Transform.transform_2d(tf_out_4600, 0.0, 0.0)?
+    assert_near(p_out_4600.x, 0.0012222222222222224, 1e-9)
+    assert_near(p_out_4600.y, -0.005, 1e-9)
+
+    // Crs.equivalent compares full op lists, accuracy, time-dependent rates, grid_ops, and geocentric units
+    let c_ops_a = Crs { datum_code: 0, ops: [op_global.clone(), op_pacific.clone()], ..wgs.clone() }
+    let c_ops_b = Crs { datum_code: 0, ops: [op_global.clone()], ..wgs.clone() }
+    assert !Crs.equivalent(c_ops_a, c_ops_b)
+    let op_global_hi = terrio_crs.datum.DatumOp { accuracy: 0.5, ..op_global.clone() }
+    let op_pacific_lo = terrio_crs.datum.DatumOp { accuracy: 20.0, ..op_pacific.clone() }
+    let c_ops_rev_acc = Crs { datum_code: 0, ops: [op_global_hi, op_pacific_lo], ..wgs.clone() }
+    assert !Crs.equivalent(c_ops_a, c_ops_rev_acc)
+    let c_grid_a = Crs { datum_code: 0, ops: [op_global.clone()], grid_ops: [op_pacific], ..wgs.clone() }
+    let c_grid_b = Crs { datum_code: 0, ops: [op_global], grid_ops: [], ..wgs.clone() }
+    assert !Crs.equivalent(c_grid_a, c_grid_b)
+
+    let .Some(s_r1) = terrio_crs.datum.parse_steps("cart ellps=GRS80;helmert x=0 y=0 z=0 dx=0.05 t_epoch=2000;inv cart ellps=WGS84") else { assert false; return }
+    let .Some(s_r2) = terrio_crs.datum.parse_steps("cart ellps=GRS80;helmert x=0 y=0 z=0 dx=0.10 t_epoch=2000;inv cart ellps=WGS84") else { assert false; return }
+    let op_r1 = terrio_crs.datum.DatumOp { name: "r1", bounds: [-180.0, -90.0, 180.0, 90.0], accuracy: 0.01, offshore: false, ballpark: false, keeps_height: false, has_grid: false, steps: s_r1 }
+    let op_r2 = terrio_crs.datum.DatumOp { name: "r2", bounds: [-180.0, -90.0, 180.0, 90.0], accuracy: 0.01, offshore: false, ballpark: false, keeps_height: false, has_grid: false, steps: s_r2 }
+    let c_r1 = Crs { datum_code: 0, ops: [op_r1], ..wgs.clone() }
+    let c_r2 = Crs { datum_code: 0, ops: [op_r2], ..wgs }
+    assert !Crs.equivalent(c_r1, c_r2)
+
+    let gc_m = Crs.from_proj("+proj=geocent +datum=WGS84 +units=m")?
+    let gc_km = Crs.from_proj("+proj=geocent +datum=WGS84 +units=km")?
+    assert !Crs.equivalent(gc_m, gc_km)
+
+    // Geographic +to_deg=0.9 (grads) on EPSG:4807 matches terrio v0.16.1 and round-trips
+    let tf_4807 = Transform.from_specs("EPSG:4807", "EPSG:4326")?
+    let p_4807 = Transform.transform_2d(tf_4807, 0.0, 50.0)?
+    assert_near(p_4807.x, 2.3365557282545906, 1e-6)
+    assert_near(p_4807.y, 44.99997468352174, 1e-6)
+    let tf_4807_inv = Transform.from_specs("EPSG:4326", "EPSG:4807")?
+    let p_4807_back = Transform.transform_2d(tf_4807_inv, p_4807.x, p_4807.y)?
+    assert_near(p_4807_back.x, 0.0, 1e-6)
+    assert_near(p_4807_back.y, 50.0, 1e-6)
+
+    // EPSG:4805 and EPSG:31252 (MGI Ferro, op 2014) agree on WGS 84 longitude (~14.999 E, no extra Ferro offset)
+    let tf_4805_wgs = Transform.from_specs("EPSG:4805", "EPSG:4326")?
+    let tf_4805_31252 = Transform.from_specs("EPSG:4805", "EPSG:31252")?
+    let tf_31252_wgs = Transform.from_specs("EPSG:31252", "EPSG:4326")?
+    let p_direct = Transform.transform_2d(tf_4805_wgs, 32.6666666667, 45.0)?
+    let p_proj = Transform.transform_2d(tf_4805_31252, 32.6666666667, 45.0)?
+    let p_via_31252 = Transform.transform_2d(tf_31252_wgs, p_proj.x, p_proj.y)?
+    assert_near(p_via_31252.x, p_direct.x, 1e-6)
+    assert_near(p_via_31252.y, p_direct.y, 1e-6)
+
+    // Crs.from_epsg_pair works for two non-fast-path catalog codes
+    let (c_ca, c_jp) = Crs.from_epsg_pair(2227, 6677)?
+    assert c_ca.epsg == .Some(2227)
+    assert c_jp.epsg == .Some(6677)
+}
+
+test "15-parameter time-dependent Helmert pipeline varies with epoch" {
+    let .Some(steps) = terrio_crs.datum.parse_steps(
+        "cart ellps=GRS80;helmert x=0 y=0 z=0 dx=0.05 dy=0 dz=0 t_epoch=2000;inv cart ellps=WGS84",
+    ) else {
+        assert false
+        return
+    }
+    let op = terrio_crs.datum.DatumOp {
+        name: "timed-test"
+        bounds: [-180.0, -90.0, 180.0, 90.0]
+        accuracy: 0.01
+        offshore: false
+        ballpark: false
+        keeps_height: false
+        has_grid: false
+        steps
+    }
+    let pt = terrio_crs.datum.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let .Some(p2000) = terrio_crs.datum.DatumOp.apply(op, pt, .Some(2000.0), false) else { assert false; return }
+    let .Some(p2020) = terrio_crs.datum.DatumOp.apply(op, pt, .Some(2020.0), false) else { assert false; return }
+    // At (lon=0, lat=0), +dx of 0.05 m/yr * 20 yr = +1.0 m radial height shift
+    assert_near(p2020.z - p2000.z, 1.0, 1e-6)
+    let .Some(back) = terrio_crs.datum.DatumOp.apply(op, p2020, .Some(2020.0), true) else { assert false; return }
+    assert_near(back.z, 0.0, 1e-6)
 }
 
 test "projection edge cases: eqc/cea poles, high-flattening cea poles, laea disc, poly, aeqd antipodal, krovak offsets" {
