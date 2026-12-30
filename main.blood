@@ -1,0 +1,224 @@
+// Command-line interface for terrio-crs-blood.
+// Mirrors `terrio crs <SRC> --to <DST> <X> <Y> [Z]`.
+
+namespace terrio_crs
+
+priv fn usage_text() -> str {
+    """
+    terrio-crs-blood (minimal Blood port of terrio-crs)
+
+    Usage:
+      terrio-crs <SRC> --to <DST> <X> <Y> [Z]
+      terrio-crs <SRC> --to <DST>              (reads `x y [z]` lines from stdin)
+      terrio-crs --info <CRS>                  (inspect a CRS definition)
+      terrio-crs --list                        (list built-in EPSG codes & projections)
+      terrio-crs --help
+
+    Examples:
+      terrio-crs EPSG:4326 --to EPSG:3857 -122.4194 37.7749
+      terrio-crs EPSG:32610 --to EPSG:4326 699960 3900000
+      terrio-crs EPSG:4326 --to EPSG:5070 -96.0 39.0
+      terrio-crs EPSG:27700 --to EPSG:4326 530000 180000
+    """
+}
+
+priv fn list_text() -> str {
+    """
+    Built-in EPSG codes:
+      EPSG:4326           WGS 84 (geographic)
+      EPSG:4269           NAD83 (geographic)
+      EPSG:4258           ETRS89 (geographic)
+      EPSG:4267           NAD27 (geographic, 3-param Helmert)
+      EPSG:4230           ED50 (geographic, 3-param Helmert)
+      EPSG:4314           DHDN / Potsdam (geographic, 7-param Helmert)
+      EPSG:3857           WGS 84 / Pseudo-Mercator
+      EPSG:32601..32660   WGS 84 / UTM zone 1N..60N
+      EPSG:32701..32760   WGS 84 / UTM zone 1S..60S
+      EPSG:26901..26923   NAD83 / UTM zone 1N..23N
+      EPSG:5070           NAD83 / Conus Albers
+      EPSG:2154           RGF93 v1 / Lambert-93
+      EPSG:3031           WGS 84 / Antarctic Polar Stereographic
+      EPSG:3413           WGS 84 / NSIDC Sea Ice Polar Stereographic North
+      EPSG:27700          OSGB36 / British National Grid (7-param Helmert)
+
+    Supported +proj= methods:
+      longlat, merc, tmerc, utm, lcc, aea, stere
+    """
+}
+
+priv fn fmt_coord(v: f64, is_geo: bool) -> str {
+    let out = ""
+    let decimals: u8 = if is_geo { 9 } else { 4 }
+    std.text.push_f64_trimmed(mut out, v, decimals)
+    out
+}
+
+/// Format a CRS summary string.
+pub fn format_crs_info(c: Crs) -> str {
+    let kind = if c.is_geographic { "geographic (degrees)" } else { "projected" }
+    let epsg_line = if c.epsg is .Some(code) { "EPSG:$code" } else { "(custom PROJ)" }
+    let a_str = ""
+    std.text.push_f64_trimmed(mut a_str, c.ell.a, 4)
+    let rf_str = if c.ell.es == 0.0 {
+        "sphere (0)"
+    } else {
+        let f = 1.0 - std.f64.sqrt(c.ell.one_es)
+        let s = ""
+        std.text.push_f64_trimmed(mut s, 1.0 / f, 9)
+        s
+    }
+    let datum_line = if c.towgs84 is .Some(_) { "Helmert 7-parameter to WGS 84" } else { "none / WGS 84 equivalent" }
+    "Name:      ${c.name}\nCode:      $epsg_line\nKind:      $kind\nEllipsoid: a=$a_str m, 1/f=$rf_str\nDatum:     $datum_line\n"
+}
+
+priv fn format_point_line(tf: Transform, x: f64, y: f64, z_opt: Option<f64>) -> str fails { terrio_crs.proj.CrsError } {
+    if z_opt is .Some(z) {
+        let p = Transform.transform_3d(tf, x, y, z)?
+        let sx = fmt_coord(p.x, tf.dst.is_geographic)
+        let sy = fmt_coord(p.y, tf.dst.is_geographic)
+        let sz = fmt_coord(p.z, false)
+        "$sx $sy $sz\n"
+    } else {
+        let p = Transform.transform_2d(tf, x, y)?
+        let sx = fmt_coord(p.x, tf.dst.is_geographic)
+        let sy = fmt_coord(p.y, tf.dst.is_geographic)
+        "$sx $sy\n"
+    }
+}
+
+priv fn parse_coord_arg(s: str, label: str) -> f64 fails { terrio_crs.proj.CrsError } {
+    std.num.parse_f64(s) catch {
+        std.Malformed { .. } => fail terrio_crs.proj.CrsError { message: "invalid $label coordinate: $s" }
+    }
+}
+
+/// Transform whitespace-separated `x y [z]` coordinate lines using `tf`.
+pub fn transform_lines(tf: Transform, input: str) -> str fails { terrio_crs.proj.CrsError } {
+    let out = ""
+    let lines = input.lines()
+    for raw in lines {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let parts: Vec<str> = []
+        for tok in line.split(" ") {
+            let t = tok.trim()
+            if !t.is_empty() {
+                parts.push(t)
+            }
+        }
+        if parts.len() != 2 && parts.len() != 3 {
+            fail terrio_crs.proj.CrsError { message: "expected `x y` or `x y z`, got: $line" }
+        }
+        let x = parse_coord_arg(parts[0], "x")?
+        let y = parse_coord_arg(parts[1], "y")?
+        let z_opt: Option<f64> = if parts.len() == 3 {
+            .Some(parse_coord_arg(parts[2], "z")?)
+        } else {
+            .None
+        }
+        out.push(format_point_line(tf, x, y, z_opt)?)
+    }
+    out
+}
+
+priv fn write_stdout(s: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .BrokenPipe {
+                return 0
+            }
+            std.sys.Stdio.eprintln("io error: $kind")
+            return 1
+        }
+    }
+    0
+}
+
+priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    if args.len() == 0 {
+        return write_stdout(usage_text())
+    }
+    let first = args[0]
+    if first == "-h" || first == "--help" {
+        return write_stdout(usage_text())
+    }
+    if first == "--list" {
+        return write_stdout(list_text())
+    }
+    if first == "--info" {
+        if args.len() != 2 {
+            std.sys.Stdio.eprintln("error: --info requires a CRS specification")
+            return 2
+        }
+        let info = try {
+            let c = Crs.parse(args[1])?
+            format_crs_info(c)
+        } catch {
+            terrio_crs.proj.CrsError { message } => {
+                std.sys.Stdio.eprintln("error: $message")
+                return 1
+            }
+        }
+        return write_stdout(info)
+    }
+    if args.len() < 3 || args[1] != "--to" {
+        std.sys.Stdio.eprintln("error: expected `<SRC> --to <DST> [<X> <Y> [Z]]`")
+        return 2
+    }
+    let src_spec = args[0]
+    let dst_spec = args[2]
+    let tf = Transform.from_specs(src_spec, dst_spec) catch {
+        terrio_crs.proj.CrsError { message } => {
+            std.sys.Stdio.eprintln("error: $message")
+            return 1
+        }
+    }
+    if args.len() == 3 {
+        let stdin_text = try {
+            let bytes = std.sys.Stdio.read_all_bytes(16_777_216)?
+            bytes.to_str()?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("io error: $kind")
+                return 1
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("error: stdin is not valid UTF-8")
+                return 1
+            }
+        }
+        let result = transform_lines(tf, stdin_text) catch {
+            terrio_crs.proj.CrsError { message } => {
+                std.sys.Stdio.eprintln("error: $message")
+                return 1
+            }
+        }
+        return write_stdout(result)
+    }
+    if args.len() != 5 && args.len() != 6 {
+        std.sys.Stdio.eprintln("error: expected 2 or 3 coordinates (`<X> <Y> [Z]`)")
+        return 2
+    }
+    let line = try {
+        let x = parse_coord_arg(args[3], "x")?
+        let y = parse_coord_arg(args[4], "y")?
+        let z_opt: Option<f64> = if args.len() == 6 {
+            .Some(parse_coord_arg(args[5], "z")?)
+        } else {
+            .None
+        }
+        format_point_line(tf, x, y, z_opt)?
+    } catch {
+        terrio_crs.proj.CrsError { message } => {
+            std.sys.Stdio.eprintln("error: $message")
+            return 1
+        }
+    }
+    write_stdout(line)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    run_cli(std.os.args())
+}

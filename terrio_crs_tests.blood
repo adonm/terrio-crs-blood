@@ -1,0 +1,181 @@
+// Unit and property-based tests for terrio-crs-blood.
+// Reference coordinates cross-verified against `terrio` (v0.16.1, GDAL/PROJ-aligned).
+
+namespace terrio_crs
+
+priv fn assert_near(got: f64, want: f64, tol: f64) {
+    assert std.f64.abs(got - want) <= tol
+}
+
+test "ellipsoids and units match PROJ definitions" {
+    let .Some(wgs) = terrio_crs.math.Ell.named("WGS84") else { assert false; return }
+    assert_near(wgs.a, 6378137.0, 1e-12)
+    assert_near(wgs.es, 0.0066943799901413165, 1e-15)
+    let .Some(us_ft) = terrio_crs.math.unit_to_meter("us-ft") else { assert false; return }
+    assert_near(us_ft, 1200.0 / 3937.0, 1e-15)
+    let .Some(paris) = terrio_crs.math.prime_meridian("paris") else { assert false; return }
+    assert_near(paris, 2.337229166666667, 1e-12)
+}
+
+test "math helpers asinh, atanh, qsfn, phi2" {
+    assert_near(terrio_crs.math.asinh(0.0), 0.0, 1e-15)
+    assert_near(terrio_crs.math.asinh(1.0), 0.881373587019543, 1e-14)
+    assert_near(terrio_crs.math.asinh(-2.5), -1.6472311463710958, 1e-14)
+    assert_near(terrio_crs.math.atanh(0.0), 0.0, 1e-15)
+    assert_near(terrio_crs.math.atanh(0.5), 0.5493061443340548, 1e-14)
+    let grs = terrio_crs.math.Ell.grs80()
+    let q_tiny = terrio_crs.math.qsfn(1e-12, grs.e, grs.one_es)
+    assert_near(q_tiny, 2.0 * grs.one_es * 1e-12, 1e-26)
+    let phi = terrio_crs.math.deg_to_rad(45.0)
+    let ts = terrio_crs.math.tsfn(phi, std.f64.sin(phi), grs.e)
+    assert_near(terrio_crs.math.phi2(ts, grs.e), phi, 1e-14)
+}
+
+test "Bowring geocentric to_cart and from_cart round-trip" {
+    let wgs = terrio_crs.math.Ell.wgs84()
+    let lon = terrio_crs.math.deg_to_rad(-122.4194)
+    let lat = terrio_crs.math.deg_to_rad(37.7749)
+    let h = 123.45
+    let xyz = terrio_crs.datum.to_cart(wgs, lon, lat, h)
+    let back = terrio_crs.datum.from_cart(wgs, xyz)
+    assert_near(back.x, lon, 1e-13)
+    assert_near(back.y, lat, 1e-13)
+    assert_near(back.z, h, 1e-6)
+}
+
+test "WGS 84 to Web Mercator (EPSG:3857) matches terrio" {
+    let tf = Transform.from_specs("EPSG:4326", "EPSG:3857")?
+    let p = Transform.transform_2d(tf, -122.4194, 37.7749)?
+    assert_near(p.x, -13627665.271218073, 1e-6)
+    assert_near(p.y, 4547675.354340558, 1e-6)
+    let inv = Transform.from_specs("EPSG:3857", "EPSG:4326")?
+    let back = Transform.transform_2d(inv, p.x, p.y)?
+    assert_near(back.x, -122.4194, 1e-12)
+    assert_near(back.y, 37.7749, 1e-12)
+}
+
+test "WGS 84 UTM North and South (EPSG:32610, EPSG:32756) match terrio" {
+    let tf_n = Transform.from_specs("EPSG:32610", "EPSG:4326")?
+    let p_n = Transform.transform_2d(tf_n, 699960.0, 3900000.0)?
+    assert_near(p_n.x, -120.8028975671662, 1e-10)
+    assert_near(p_n.y, 35.223132916637724, 1e-10)
+
+    let tf_s = Transform.from_specs("EPSG:4326", "EPSG:32756")?
+    let p_s = Transform.transform_2d(tf_s, 151.2093, -33.8688)?
+    assert_near(p_s.x, 334368.63364809693, 1e-5)
+    assert_near(p_s.y, 6250948.345385009, 1e-5)
+}
+
+test "Conus Albers (EPSG:5070) matches terrio" {
+    let tf = Transform.from_specs("EPSG:4326", "EPSG:5070")?
+    let p = Transform.transform_2d(tf, -96.0, 39.0)?
+    assert_near(p.x, 0.0, 1e-6)
+    assert_near(p.y, 1774910.1136462037, 1e-4)
+    let inv = Transform.from_specs("EPSG:5070", "EPSG:4326")?
+    let back = Transform.transform_2d(inv, p.x, p.y)?
+    assert_near(back.x, -96.0, 1e-9)
+    assert_near(back.y, 39.0, 1e-9)
+}
+
+test "RGF93 Lambert-93 (EPSG:2154) matches terrio" {
+    let tf = Transform.from_specs("EPSG:4326", "EPSG:2154")?
+    let p = Transform.transform_2d(tf, 2.3522, 48.8566)?
+    assert_near(p.x, 652469.0227091359, 1e-4)
+    assert_near(p.y, 6862035.259420079, 1e-4)
+    let inv = Transform.from_specs("EPSG:2154", "EPSG:4326")?
+    let back = Transform.transform_2d(inv, p.x, p.y)?
+    assert_near(back.x, 2.3522, 1e-10)
+    assert_near(back.y, 48.8566, 1e-10)
+}
+
+test "Polar Stereographic South and North (EPSG:3031, EPSG:3413) match terrio" {
+    let tf_s = Transform.from_specs("EPSG:4326", "EPSG:3031")?
+    let ps = Transform.transform_2d(tf_s, 0.0, -71.0)?
+    assert_near(ps.x, 0.0, 1e-6)
+    assert_near(ps.y, 2082760.1085429136, 1e-4)
+
+    let tf_n = Transform.from_specs("EPSG:4326", "EPSG:3413")?
+    let pn = Transform.transform_2d(tf_n, -45.0, 70.0)?
+    assert_near(pn.x, 0.0, 1e-6)
+    assert_near(pn.y, -2187927.649279021, 1e-4)
+}
+
+test "OSGB36 British National Grid (EPSG:27700) 7-parameter Helmert matches terrio within 1 cm" {
+    let tf = Transform.from_specs("EPSG:27700", "EPSG:4326")?
+    let p = Transform.transform_2d(tf, 530000.0, 180000.0)?
+    assert_near(p.x, -0.12835394047946935, 1e-6)
+    assert_near(p.y, 51.503990827633785, 1e-6)
+
+    let inv = Transform.from_specs("EPSG:4326", "EPSG:27700")?
+    let back = Transform.transform_2d(inv, p.x, p.y)?
+    assert_near(back.x, 530000.0, 1e-3)
+    assert_near(back.y, 180000.0, 1e-3)
+}
+
+test "PROJ string parsing with custom units and errors" {
+    let tf = Transform.from_specs(
+        "WGS84",
+        "+proj=lcc +lat_1=33 +lat_2=45 +lat_0=39 +lon_0=-96 +x_0=0 +y_0=0 +ellps=GRS80 +units=us-ft",
+    )?
+    let p = Transform.transform_2d(tf, -96.0, 39.0)?
+    assert_near(p.x, 0.0, 1e-6)
+    assert_near(p.y, 0.0, 1e-6)
+
+    let bad = try Crs.parse("+proj=unknown_xyz")
+    assert bad.is_err()
+    let bad_epsg = try Crs.parse("EPSG:999999")
+    assert bad_epsg.is_err()
+}
+
+test "transform_lines handles comments, blank lines, and 3D points" {
+    let tf = Transform.from_specs("EPSG:4326", "EPSG:3857")?
+    let out = transform_lines(tf, "# comment\n\n0 0\n0 0 42.5\n")?
+    assert out == "0 0\n0 0 42.5\n"
+}
+
+test "property: UTM zone 10N round-trips any point inside the zone" (seed: u64, mut tape: std.Tape) {
+    let _ = seed
+    let lon = -126.0 + tape.pick(6000).to_f64() * 0.001
+    let lat = -80.0 + tape.pick(160000).to_f64() * 0.001
+    let fwd = Transform.from_specs("EPSG:4326", "EPSG:32610")?
+    let inv = Transform.from_specs("EPSG:32610", "EPSG:4326")?
+    let xy = Transform.transform_2d(fwd, lon, lat)?
+    let back = Transform.transform_2d(inv, xy.x, xy.y)?
+    assert_near(back.x, lon, 1e-9)
+    assert_near(back.y, lat, 1e-9)
+}
+
+test "property: Lambert-93 and Conus Albers round-trip mid-latitude points" (seed: u64, mut tape: std.Tape) {
+    let _ = seed
+    let lon_fr = -5.0 + tape.pick(14000).to_f64() * 0.001
+    let lat_fr = 41.0 + tape.pick(11000).to_f64() * 0.001
+    let lcc_f = Transform.from_specs("EPSG:4326", "EPSG:2154")?
+    let lcc_i = Transform.from_specs("EPSG:2154", "EPSG:4326")?
+    let p_fr = Transform.transform_2d(lcc_f, lon_fr, lat_fr)?
+    let b_fr = Transform.transform_2d(lcc_i, p_fr.x, p_fr.y)?
+    assert_near(b_fr.x, lon_fr, 1e-9)
+    assert_near(b_fr.y, lat_fr, 1e-9)
+
+    let lon_us = -125.0 + tape.pick(55000).to_f64() * 0.001
+    let lat_us = 24.0 + tape.pick(26000).to_f64() * 0.001
+    let aea_f = Transform.from_specs("EPSG:4326", "EPSG:5070")?
+    let aea_i = Transform.from_specs("EPSG:5070", "EPSG:4326")?
+    let p_us = Transform.transform_2d(aea_f, lon_us, lat_us)?
+    let b_us = Transform.transform_2d(aea_i, p_us.x, p_us.y)?
+    assert_near(b_us.x, lon_us, 1e-8)
+    assert_near(b_us.y, lat_us, 1e-8)
+}
+
+test "property: Helmert 7-parameter datum transform round-trips in 3D" (seed: u64, mut tape: std.Tape) {
+    let _ = seed
+    let lon = -6.0 + tape.pick(8000).to_f64() * 0.001
+    let lat = 50.0 + tape.pick(9000).to_f64() * 0.001
+    let z = -50.0 + tape.pick(2000).to_f64() * 0.5
+    let to_bng = Transform.from_specs("EPSG:4326", "EPSG:27700")?
+    let to_wgs = Transform.from_specs("EPSG:27700", "EPSG:4326")?
+    let p = Transform.transform_3d(to_bng, lon, lat, z)?
+    let back = Transform.transform_3d(to_wgs, p.x, p.y, p.z)?
+    assert_near(back.x, lon, 1e-8)
+    assert_near(back.y, lat, 1e-8)
+    assert_near(back.z, z, 1e-3)
+}

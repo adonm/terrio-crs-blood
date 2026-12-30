@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>terrio-crs-blood (WebAssembly Demo)</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
+    body { max-width: 760px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+    h1 { margin-bottom: 0.25rem; }
+    .sub { color: #666; margin-top: 0; }
+    .card { border: 1px solid #8884; border-radius: 10px; padding: 1rem 1.25rem; margin: 1rem 0; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+    .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.75rem; margin-top: 0.75rem; }
+    label { display: flex; flex-direction: column; font-size: 0.9rem; gap: 0.25rem; }
+    input { padding: 0.5rem 0.6rem; border-radius: 6px; border: 1px solid #8886; font-family: ui-monospace, monospace; }
+    .presets { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
+    button { padding: 0.45rem 0.8rem; border-radius: 6px; border: 1px solid #8886; cursor: pointer; background: transparent; }
+    button.primary { background: #2563eb; color: #fff; border-color: #2563eb; font-weight: 600; margin-top: 0.9rem; }
+    pre { background: #8882; padding: 0.9rem; border-radius: 8px; overflow-x: auto; font-size: 0.95rem; }
+    @media (max-width: 600px) { .grid, .grid3 { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>terrio-crs-blood</h1>
+  <p class="sub">Minimal port of <code>terrio-crs</code> compiled with Blood to a zero-import <code>wasm32</code> module (~72 KiB gzipped).</p>
+
+  <div class="card">
+    <div class="presets">
+      <button data-src="EPSG:4326" data-dst="EPSG:3857" data-x="-122.4194" data-y="37.7749" data-z="0">SF: 4326 &rarr; 3857</button>
+      <button data-src="EPSG:32610" data-dst="EPSG:4326" data-x="699960" data-y="3900000" data-z="0">UTM 10N &rarr; 4326</button>
+      <button data-src="EPSG:4326" data-dst="EPSG:5070" data-x="-96" data-y="39" data-z="0">Conus Albers (5070)</button>
+      <button data-src="EPSG:4326" data-dst="EPSG:2154" data-x="2.3522" data-y="48.8566" data-z="0">Paris Lambert-93 (2154)</button>
+      <button data-src="EPSG:4326" data-dst="EPSG:3031" data-x="0" data-y="-71" data-z="0">Antarctic (3031)</button>
+      <button data-src="EPSG:27700" data-dst="EPSG:4326" data-x="530000" data-y="180000" data-z="0">London OSGB36 (27700)</button>
+    </div>
+
+    <div class="grid">
+      <label>Source CRS (EPSG or +proj=...)<input id="src" value="EPSG:4326"></label>
+      <label>Target CRS (EPSG or +proj=...)<input id="dst" value="EPSG:3857"></label>
+    </div>
+    <div class="grid3">
+      <label>X / Lon<input id="x" value="-122.4194"></label>
+      <label>Y / Lat<input id="y" value="37.7749"></label>
+      <label>Z (m)<input id="z" value="0"></label>
+    </div>
+    <button id="run" class="primary">Transform</button>
+  </div>
+
+  <div class="card">
+    <strong>Result</strong>
+    <pre id="out">Loading terrio_crs.wasm...</pre>
+  </div>
+
+  <script type="module">
+    import { loadTerrioCrs } from "./terrio_crs.js";
+
+    const out = document.getElementById("out");
+    const srcEl = document.getElementById("src");
+    const dstEl = document.getElementById("dst");
+    const xEl = document.getElementById("x");
+    const yEl = document.getElementById("y");
+    const zEl = document.getElementById("z");
+
+    let crs;
+    try {
+      const t0 = performance.now();
+      crs = await loadTerrioCrs("./terrio_crs.wasm");
+      const dt = (performance.now() - t0).toFixed(1);
+      out.textContent = `Loaded terrio_crs.wasm in ${dt} ms`;
+      runTransform();
+    } catch (err) {
+      out.textContent = `Load error: ${err.message}\nServe this directory over HTTP (for example: python3 -m http.server 8000).`;
+    }
+
+    function runTransform() {
+      if (!crs) return;
+      try {
+        const t0 = performance.now();
+        const pt = crs.transformSpec(srcEl.value, dstEl.value, xEl.value, yEl.value, zEl.value);
+        const us = ((performance.now() - t0) * 1000).toFixed(1);
+        out.textContent = `x: ${pt.x}\ny: ${pt.y}\nz: ${pt.z}\n\n(${us} us)`;
+      } catch (err) {
+        out.textContent = `Error: ${err.message}`;
+      }
+    }
+
+    document.getElementById("run").addEventListener("click", runTransform);
+    for (const btn of document.querySelectorAll(".presets button")) {
+      btn.addEventListener("click", () => {
+        srcEl.value = btn.dataset.src;
+        dstEl.value = btn.dataset.dst;
+        xEl.value = btn.dataset.x;
+        yEl.value = btn.dataset.y;
+        zEl.value = btn.dataset.z;
+        runTransform();
+      });
+    }
+  </script>
+</body>
+</html>

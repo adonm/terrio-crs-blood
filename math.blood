@@ -1,0 +1,257 @@
+// Ellipsoids, units, prime meridians, and projection math helpers.
+// Ported from terrio-crs (derived from PROJ, MIT license).
+
+namespace terrio_crs.math
+
+pub const PI: f64 = std.f64.PI
+pub const HALF_PI: f64 = std.f64.HALF_PI
+pub const FORT_PI: f64 = 0.785398163397448309615660845819875721
+pub const TAU: f64 = std.f64.TAU
+pub const DEG_TO_RAD: f64 = 0.017453292519943295769236907684886127134428718885417
+pub const RAD_TO_DEG: f64 = 57.295779513082320876798154814105170332405472466564
+pub const SEC_TO_RAD: f64 = 4.8481368110953599358991410235794797595635330237270e-6
+
+/// An ellipsoid normalized for map projection and geodetic calculations.
+@derive(Copy)
+pub struct Ell {
+    /// Semi-major axis in metres.
+    pub a: f64
+    /// First eccentricity squared (`e^2`).
+    pub es: f64
+    /// First eccentricity (`e`).
+    pub e: f64
+    /// `1 - e^2`.
+    pub one_es: f64
+}
+
+pub fn Ell.from_a_es(a: f64, es_in: f64) -> Ell {
+    let es = if std.f64.abs(es_in) < 1e-15 { 0.0 } else { es_in }
+    Ell {
+        a: a
+        es: es
+        e: std.f64.sqrt(es)
+        one_es: 1.0 - es
+    }
+}
+
+pub fn Ell.from_a_rf(a: f64, rf: f64) -> Ell {
+    let f = if rf == 0.0 { 0.0 } else { 1.0 / rf }
+    Ell.from_a_es(a, 2.0 * f - f * f)
+}
+
+pub fn Ell.from_a_b(a: f64, b: f64) -> Ell {
+    Ell.from_a_es(a, 1.0 - (b * b) / (a * a))
+}
+
+pub fn Ell.wgs84() -> Ell {
+    Ell.from_a_rf(6378137.0, 298.257223563)
+}
+
+pub fn Ell.grs80() -> Ell {
+    Ell.from_a_rf(6378137.0, 298.257222101)
+}
+
+pub fn Ell.sphere(r: f64) -> Ell {
+    Ell.from_a_es(r, 0.0)
+}
+
+pub fn Ell.eq_approx(a: Ell, b: Ell) -> bool {
+    std.f64.abs(a.a - b.a) <= 1e-9 && std.f64.abs(a.es - b.es) <= 1e-14
+}
+
+/// Look up one of PROJ's named ellipsoids (`+ellps=`).
+pub fn Ell.named(name: str) -> Option<Ell> {
+    match name {
+        "WGS84" | "wgs84" => .Some(Ell.from_a_rf(6378137.0, 298.257223563))
+        "GRS80" | "grs80" => .Some(Ell.from_a_rf(6378137.0, 298.257222101))
+        "airy" => .Some(Ell.from_a_rf(6377563.396, 299.3249646))
+        "mod_airy" => .Some(Ell.from_a_b(6377340.189, 6356034.446))
+        "bessel" => .Some(Ell.from_a_rf(6377397.155, 299.1528128))
+        "bess_nam" => .Some(Ell.from_a_rf(6377483.865, 299.1528128))
+        "clrk66" => .Some(Ell.from_a_b(6378206.4, 6356583.8))
+        "clrk80" => .Some(Ell.from_a_rf(6378249.145, 293.4663))
+        "clrk80ign" => .Some(Ell.from_a_rf(6378249.2, 293.4660212936269))
+        "intl" => .Some(Ell.from_a_rf(6378388.0, 297.0))
+        "krass" => .Some(Ell.from_a_rf(6378245.0, 298.3))
+        "aust_SA" => .Some(Ell.from_a_rf(6378160.0, 298.25))
+        "GRS67" => .Some(Ell.from_a_rf(6378160.0, 298.2471674270))
+        "GSK2011" => .Some(Ell.from_a_rf(6378136.5, 298.2564151))
+        "helmert" => .Some(Ell.from_a_rf(6378200.0, 298.3))
+        "hough" => .Some(Ell.from_a_rf(6378270.0, 297.0))
+        "evrst30" => .Some(Ell.from_a_rf(6377276.345, 300.8017))
+        "evrst48" => .Some(Ell.from_a_rf(6377304.063, 300.8017))
+        "evrst56" => .Some(Ell.from_a_rf(6377301.243, 300.8017))
+        "evrst69" => .Some(Ell.from_a_rf(6377295.664, 300.8017))
+        "evrstSS" => .Some(Ell.from_a_rf(6377298.556, 300.8017))
+        "WGS72" => .Some(Ell.from_a_rf(6378135.0, 298.26))
+        "WGS66" => .Some(Ell.from_a_rf(6378145.0, 298.25))
+        "WGS60" => .Some(Ell.from_a_rf(6378165.0, 298.3))
+        "PZ90" => .Some(Ell.from_a_rf(6378136.0, 298.25784))
+        "MERIT" => .Some(Ell.from_a_rf(6378137.0, 298.257))
+        "SGS85" => .Some(Ell.from_a_rf(6378136.0, 298.257))
+        "IAU76" => .Some(Ell.from_a_rf(6378140.0, 298.257))
+        "sphere" => .Some(Ell.from_a_b(6370997.0, 6370997.0))
+        _ => .None
+    }
+}
+
+/// Linear unit size in metres for PROJ's named units (`+units=`).
+pub fn unit_to_meter(name: str) -> Option<f64> {
+    match name {
+        "m" => .Some(1.0)
+        "km" => .Some(1000.0)
+        "dm" => .Some(0.1)
+        "cm" => .Some(0.01)
+        "mm" => .Some(0.001)
+        "kmi" => .Some(1852.0)
+        "in" => .Some(0.0254)
+        "ft" => .Some(0.3048)
+        "yd" => .Some(0.9144)
+        "mi" => .Some(1609.344)
+        "fath" => .Some(1.8288)
+        "ch" => .Some(20.1168)
+        "link" => .Some(0.201168)
+        "us-in" => .Some(1.0 / 39.37)
+        "us-ft" => .Some(1200.0 / 3937.0)
+        "us-yd" => .Some(3600.0 / 3937.0)
+        "us-ch" => .Some(79200.0 / 3937.0)
+        "us-mi" => .Some(6336000.0 / 3937.0)
+        "ind-yd" => .Some(0.91439523)
+        "ind-ft" => .Some(0.30479841)
+        "ind-ch" => .Some(20.11669506)
+        _ => .None
+    }
+}
+
+/// Longitude in degrees of PROJ's named prime meridians (`+pm=`).
+pub fn prime_meridian(name: str) -> Option<f64> {
+    match name {
+        "greenwich" => .Some(0.0)
+        "lisbon" => .Some(-(9.0 + 7.0 / 60.0 + 54.862 / 3600.0))
+        "paris" => .Some(2.0 + 20.0 / 60.0 + 14.025 / 3600.0)
+        "bogota" => .Some(-(74.0 + 4.0 / 60.0 + 51.3 / 3600.0))
+        "madrid" => .Some(-(3.0 + 41.0 / 60.0 + 16.58 / 3600.0))
+        "rome" => .Some(12.0 + 27.0 / 60.0 + 8.4 / 3600.0)
+        "bern" => .Some(7.0 + 26.0 / 60.0 + 22.5 / 3600.0)
+        "jakarta" => .Some(106.0 + 48.0 / 60.0 + 27.79 / 3600.0)
+        "ferro" => .Some(-(17.0 + 40.0 / 60.0))
+        "brussels" => .Some(4.0 + 22.0 / 60.0 + 4.71 / 3600.0)
+        "stockholm" => .Some(18.0 + 3.0 / 60.0 + 29.8 / 3600.0)
+        "athens" => .Some(23.0 + 42.0 / 60.0 + 58.815 / 3600.0)
+        "oslo" => .Some(10.0 + 43.0 / 60.0 + 22.5 / 3600.0)
+        "copenhagen" => .Some(12.0 + 34.0 / 60.0 + 40.35 / 3600.0)
+        _ => .None
+    }
+}
+
+pub fn deg_to_rad(deg: f64) -> f64 {
+    deg * DEG_TO_RAD
+}
+
+pub fn rad_to_deg(rad: f64) -> f64 {
+    rad * RAD_TO_DEG
+}
+
+/// Wraps a longitude in radians into `[-pi, pi]`.
+pub fn adjlon(lon: f64) -> f64 {
+    if std.f64.abs(lon) <= PI + 1e-12 {
+        return lon
+    }
+    let l = std.f64.rem_euclid(lon + PI, TAU) - PI
+    if l == -PI && lon > 0.0 { PI } else { l }
+}
+
+/// `asin` clamped to `[-1, 1]`.
+pub fn aasin(v: f64) -> f64 {
+    std.f64.asin(std.f64.clamp(v, -1.0, 1.0))
+}
+
+/// Inverse hyperbolic sine, accurate across the full f64 domain.
+pub fn asinh(x: f64) -> f64 {
+    let ax = std.f64.abs(x)
+    let r = if ax < 1e-8 {
+        ax - (ax * ax * ax) / 6.0
+    } else if ax > 1e8 {
+        std.f64.ln(ax) + 0.693147180559945309417232121458176568
+    } else {
+        let t = ax * ax
+        std.f64.log1p(ax + t / (1.0 + std.f64.sqrt(1.0 + t)))
+    }
+    std.f64.copysign(r, x)
+}
+
+/// Inverse hyperbolic tangent, accurate near zero via `log1p`.
+pub fn atanh(x: f64) -> f64 {
+    let ax = std.f64.abs(x)
+    if ax >= 1.0 {
+        if ax == 1.0 {
+            return std.f64.copysign(std.f64.INFINITY, x)
+        }
+        return std.f64.NAN
+    }
+    let r = 0.5 * std.f64.log1p((2.0 * ax) / (1.0 - ax))
+    std.f64.copysign(r, x)
+}
+
+/// PROJ's `pj_tsfn`: conformal latitude function `t = exp(-psi)`.
+pub fn tsfn(phi: f64, sinphi: f64, e: f64) -> f64 {
+    let cosphi = std.f64.cos(phi)
+    let factor = if sinphi > 0.0 {
+        cosphi / (1.0 + sinphi)
+    } else {
+        (1.0 - sinphi) / cosphi
+    }
+    std.f64.exp(e * atanh(e * sinphi)) * factor
+}
+
+/// PROJ's `pj_msfn`: `cos(phi) / sqrt(1 - e^2 * sin^2(phi))`.
+pub fn msfn(sinphi: f64, cosphi: f64, es: f64) -> f64 {
+    cosphi / std.f64.sqrt(1.0 - es * sinphi * sinphi)
+}
+
+/// PROJ 9.9's `pj_authalic_lat_q`.
+pub fn qsfn(sinphi: f64, e: f64, one_es: f64) -> f64 {
+    if e >= 1e-7 {
+        let con = e * sinphi
+        let div1 = 1.0 - con * con
+        if div1 == 0.0 {
+            return std.f64.INFINITY
+        }
+        one_es * (sinphi / div1 + atanh(con) / e)
+    } else {
+        sinphi + sinphi
+    }
+}
+
+/// `tan(phi)` from `sinh(psi)` (isometric latitude) via Karney/PROJ Newton iteration.
+pub fn sinhpsi2tanphi(taup: f64, e: f64) -> f64 {
+    let rooteps = std.f64.sqrt(std.f64.EPSILON)
+    let tol = rooteps / 10.0
+    let tmax = 2.0 / rooteps
+    let e2m = 1.0 - e * e
+    let stol = tol * std.f64.max(std.f64.abs(taup), 1.0)
+    let tau = if std.f64.abs(taup) > 70.0 {
+        taup * std.f64.exp(e * atanh(e))
+    } else {
+        taup / e2m
+    }
+    if std.f64.abs(tau) >= tmax {
+        return tau
+    }
+    for _ in 0..5 {
+        let tau1 = std.f64.sqrt(1.0 + tau * tau)
+        let sig = std.f64.sinh(e * atanh(e * tau / tau1))
+        let taupa = std.f64.sqrt(1.0 + sig * sig) * tau - sig * tau1
+        let dtau = (taup - taupa) * (1.0 + e2m * tau * tau) / (e2m * tau1 * std.f64.sqrt(1.0 + taupa * taupa))
+        tau += dtau
+        if std.f64.abs(dtau) < stol {
+            break
+        }
+    }
+    tau
+}
+
+/// PROJ's `pj_phi2`: geodetic latitude from conformal function `t`.
+pub fn phi2(ts: f64, e: f64) -> f64 {
+    std.f64.atan(sinhpsi2tanphi((1.0 / ts - ts) / 2.0, e))
+}

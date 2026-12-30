@@ -1,0 +1,55 @@
+// Throughput benchmark for terrio-crs-blood (1,000,000 points per projection).
+// Run with: `blood build terrio_crs.bench.main -o /tmp/crs-bench && /tmp/crs-bench`
+
+namespace terrio_crs.bench
+
+priv fn bench_case(label: str, src: str, dst: str, x0: f64, y0: f64, dx: f64, dy: f64, n: u64) needs { std.sys.Stdio } {
+    let tf = terrio_crs.Transform.from_specs(src, dst) catch {
+        terrio_crs.proj.CrsError { message } => {
+            std.sys.Stdio.eprintln("bench setup failed ($label): $message")
+            return
+        }
+    }
+    // Warmup
+    let acc: f64 = 0.0
+    for i in 0u64..10_000 {
+        let f = i.to_f64()
+        let p = terrio_crs.Transform.transform_2d(tf, x0 + f * dx, y0 + f * dy) catch {
+            terrio_crs.proj.CrsError { .. } => terrio_crs.proj.Point2 { x: 0.0, y: 0.0 }
+        }
+        acc += p.x + p.y
+    }
+    let t0 = std.perf.now_ns()
+    for i in 0u64..n {
+        let f = (i % 10000).to_f64()
+        let p = terrio_crs.Transform.transform_2d(tf, x0 + f * dx, y0 + f * dy) catch {
+            terrio_crs.proj.CrsError { .. } => terrio_crs.proj.Point2 { x: 0.0, y: 0.0 }
+        }
+        acc += p.x + p.y
+    }
+    let dt_ns = std.perf.now_ns() - t0
+    let ms = dt_ns.to_f64() / 1_000_000.0
+    let mpts_s = n.to_f64() / (dt_ns.to_f64() / 1_000_000_000.0) / 1_000_000.0
+    let ns_pt = dt_ns.to_f64() / n.to_f64()
+    let ms_s = ""
+    std.text.push_f64(mut ms_s, ms, 2)
+    let mpts_str = ""
+    std.text.push_f64(mut mpts_str, mpts_s, 2)
+    let ns_str = ""
+    std.text.push_f64(mut ns_str, ns_pt, 1)
+    let sink = std.f64.black_box(acc)
+    let _ = sink
+    std.sys.Stdio.write_out("$label: $ms_s ms ($ns_str ns/pt, $mpts_str M pts/s)\n") catch {
+        std.sys.IoError { .. } => return
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let n: u64 = 1_000_000
+    bench_case("4326 -> 3857 (Web Mercator)", "EPSG:4326", "EPSG:3857", -122.5, 37.5, 0.0001, 0.0001, n)
+    bench_case("4326 -> 32610 (UTM 10N)   ", "EPSG:4326", "EPSG:32610", -123.5, 35.0, 0.0001, 0.0005, n)
+    bench_case("4326 -> 5070 (Conus AEA)  ", "EPSG:4326", "EPSG:5070", -100.0, 35.0, 0.0005, 0.0005, n)
+    bench_case("4326 -> 2154 (Lambert-93) ", "EPSG:4326", "EPSG:2154", 1.5, 45.0, 0.0002, 0.0003, n)
+    bench_case("27700 -> 4326 (OSGB36+H7) ", "EPSG:27700", "EPSG:4326", 400000.0, 150000.0, 10.0, 10.0, n)
+    0
+}

@@ -1,0 +1,807 @@
+// Core map projections ported from terrio-crs (derived from PROJ, MIT license):
+//   - Mercator / Web Mercator (`merc`)
+//   - Exact Transverse Mercator / UTM (`tmerc` / Poder-Engsager / Karney `etmerc`)
+//   - Lambert Conformal Conic 1SP & 2SP (`lcc`)
+//   - Albers Equal Area (`aea`)
+//   - Polar & Oblique Stereographic (`stere`)
+
+namespace terrio_crs.proj
+
+/// 2D coordinate pair `(x, y)` or `(lon, lat)`.
+@derive(Copy)
+pub struct Point2 {
+    pub x: f64
+    pub y: f64
+}
+
+/// 3D coordinate triple `(x, y, z)`.
+@derive(Copy)
+pub struct Point3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+/// Error returned when parsing a CRS definition or transforming out-of-domain coordinates.
+@derive(Show)
+pub struct CrsError {
+    pub message: str
+}
+
+// -----------------------------------------------------------------------------
+// Exact Transverse Mercator (Poder/Engsager / Karney `etmerc`, 6th-order series)
+// -----------------------------------------------------------------------------
+
+const AUXLAT_COEFFS: [f64; 150] = [
+    // index 0..12: Rectifying -> Geographic (even)
+    3.0 / 2.0, -27.0 / 32.0, 269.0 / 512.0,
+    21.0 / 16.0, -55.0 / 32.0, 6759.0 / 4096.0,
+    151.0 / 96.0, -417.0 / 128.0, 1097.0 / 512.0,
+    -15543.0 / 2560.0, 8011.0 / 2560.0, 293393.0 / 61440.0,
+    // index 12..33: Conformal -> Geographic
+    2.0, -2.0 / 3.0, -2.0, 116.0 / 45.0, 26.0 / 45.0, -2854.0 / 675.0,
+    7.0 / 3.0, -8.0 / 5.0, -227.0 / 45.0, 2704.0 / 315.0, 2323.0 / 945.0,
+    56.0 / 15.0, -136.0 / 35.0, -1262.0 / 105.0, 73814.0 / 2835.0,
+    4279.0 / 630.0, -332.0 / 35.0, -399572.0 / 14175.0,
+    4174.0 / 315.0, -144838.0 / 6237.0,
+    601676.0 / 22275.0,
+    // index 33..54: Authalic -> Geographic
+    4.0 / 3.0, 4.0 / 45.0, -16.0 / 35.0, -2582.0 / 14175.0, 60136.0 / 467775.0, 28112932.0 / 212837625.0,
+    46.0 / 45.0, 152.0 / 945.0, -11966.0 / 14175.0, -21016.0 / 51975.0, 251310128.0 / 638512875.0,
+    3044.0 / 2835.0, 3802.0 / 14175.0, -94388.0 / 66825.0, -8797648.0 / 10945935.0,
+    6059.0 / 4725.0, 41072.0 / 93555.0, -1472637812.0 / 638512875.0,
+    768272.0 / 467775.0, 455935736.0 / 638512875.0,
+    4210684958.0 / 1915538625.0,
+    // index 54..66: Geographic -> Rectifying (even)
+    -3.0 / 2.0, 9.0 / 16.0, -3.0 / 32.0,
+    15.0 / 16.0, -15.0 / 32.0, 135.0 / 2048.0,
+    -35.0 / 48.0, 105.0 / 256.0, 315.0 / 512.0,
+    -189.0 / 512.0, -693.0 / 1280.0, 1001.0 / 2048.0,
+    // index 66..87: Conformal -> Rectifying
+    1.0 / 2.0, -2.0 / 3.0, 5.0 / 16.0, 41.0 / 180.0, -127.0 / 288.0, 7891.0 / 37800.0,
+    13.0 / 48.0, -3.0 / 5.0, 557.0 / 1440.0, 281.0 / 630.0, -1983433.0 / 1935360.0,
+    61.0 / 240.0, -103.0 / 140.0, 15061.0 / 26880.0, 167603.0 / 181440.0,
+    49561.0 / 161280.0, -179.0 / 168.0, 6601661.0 / 7257600.0,
+    34729.0 / 80640.0, -3418889.0 / 1995840.0,
+    212378941.0 / 319334400.0,
+    // index 87..108: Geographic -> Conformal
+    -2.0, 2.0 / 3.0, 4.0 / 3.0, -82.0 / 45.0, 32.0 / 45.0, 4642.0 / 4725.0,
+    5.0 / 3.0, -16.0 / 15.0, -13.0 / 9.0, 904.0 / 315.0, -1522.0 / 945.0,
+    -26.0 / 15.0, 34.0 / 21.0, 8.0 / 5.0, -12686.0 / 2835.0,
+    1237.0 / 630.0, -12.0 / 5.0, -24832.0 / 14175.0,
+    -734.0 / 315.0, 109598.0 / 31185.0,
+    444337.0 / 155925.0,
+    // index 108..129: Rectifying -> Conformal
+    -1.0 / 2.0, 2.0 / 3.0, -37.0 / 96.0, 1.0 / 360.0, 81.0 / 512.0, -96199.0 / 604800.0,
+    -1.0 / 48.0, -1.0 / 15.0, 437.0 / 1440.0, -46.0 / 105.0, 1118711.0 / 3870720.0,
+    -17.0 / 480.0, 37.0 / 840.0, 209.0 / 4480.0, -5569.0 / 90720.0,
+    -4397.0 / 161280.0, 11.0 / 504.0, 830251.0 / 7257600.0,
+    -4583.0 / 161280.0, 108847.0 / 3991680.0,
+    -20648693.0 / 638668800.0,
+    // index 129..150: Geographic -> Authalic
+    -4.0 / 3.0, -4.0 / 45.0, 88.0 / 315.0, 538.0 / 4725.0, 20824.0 / 467775.0, -44732.0 / 2837835.0,
+    34.0 / 45.0, 8.0 / 105.0, -2482.0 / 14175.0, -37192.0 / 467775.0, -12467764.0 / 212837625.0,
+    -1532.0 / 2835.0, -898.0 / 14175.0, 54968.0 / 467775.0, 100320856.0 / 1915538625.0,
+    6007.0 / 14175.0, 24496.0 / 467775.0, -5884124.0 / 70945875.0,
+    -23356.0 / 66825.0, -839792.0 / 19348875.0,
+    570284222.0 / 1915538625.0,
+]
+
+priv fn polyval_slice(x: f64, base: u64, deg: u64) -> f64 {
+    let y = AUXLAT_COEFFS[base + deg]
+    for step in 0..deg {
+        let idx = deg - 1 - step
+        y = y * x + AUXLAT_COEFFS[base + idx]
+    }
+    y
+}
+
+priv fn auxlat_series(n: f64, offset: u64) -> [f64; 6] {
+    let f: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let o: u64 = offset
+    let d = n
+    for l in 0u64..6 {
+        let m = 5 - l
+        f[l] = d * polyval_slice(n, o, m)
+        o += m + 1
+        d *= n
+    }
+    f
+}
+
+priv fn clenshaw(szeta: f64, czeta: f64, f: [f64; 6]) -> f64 {
+    let u0 = 0.0
+    let u1 = 0.0
+    let x = 2.0 * (czeta - szeta) * (czeta + szeta)
+    for step in 0u64..6 {
+        let k = 5 - step
+        let t = x * u0 - u1 + f[k]
+        u1 = u0
+        u0 = t
+    }
+    2.0 * szeta * czeta * u0
+}
+
+priv fn auxlat_convert_sc(zeta: f64, szeta: f64, czeta: f64, f: [f64; 6]) -> f64 {
+    zeta + clenshaw(szeta, czeta, f)
+}
+
+priv fn auxlat_convert(zeta: f64, f: [f64; 6]) -> f64 {
+    let (s, c) = std.f64.sin_cos(zeta)
+    auxlat_convert_sc(zeta, s, c, f)
+}
+
+priv fn rectifying_radius(n: f64) -> f64 {
+    let n2 = n * n
+    ((((1.0 / 256.0) * n2 + 1.0 / 64.0) * n2 + 1.0 / 4.0) * n2 + 1.0) / (1.0 + n)
+}
+
+priv fn clen_s(a: [f64; 6], sin_r: f64, cos_r: f64, sinh_i: f64, cosh_i: f64) -> Point2 {
+    let r = 2.0 * cos_r * cosh_i
+    let im = -2.0 * sin_r * sinh_i
+    let hr: f64 = a[5]
+    let hr1: f64 = 0.0
+    let hi: f64 = 0.0
+    let hi1: f64 = 0.0
+    for step in 0u64..5 {
+        let k = 4 - step
+        let hr2 = hr1
+        let hi2 = hi1
+        hr1 = hr
+        hi1 = hi
+        hr = -hr2 + r * hr1 - im * hi1 + a[k]
+        hi = -hi2 + im * hr1 + r * hi1
+    }
+    let sr = sin_r * cosh_i
+    let si = cos_r * sinh_i
+    Point2 { x: sr * hr - si * hi, y: sr * hi + si * hr }
+}
+
+pub struct Tmerc {
+    pub qn: f64
+    pub zb: f64
+    pub cgb: [f64; 6]
+    pub cbg: [f64; 6]
+    pub utg: [f64; 6]
+    pub gtu: [f64; 6]
+}
+
+pub fn Tmerc.new(ell: terrio_crs.math.Ell, k0: f64, phi0: f64) -> Tmerc {
+    let t = std.f64.tan(std.f64.asin(ell.e) / 2.0)
+    let n = t * t
+    // Offsets into AUXLAT_COEFFS:
+    //   12: Conformal -> Geographic (cgb)
+    //   87: Geographic -> Conformal (cbg)
+    //  108: Rectifying -> Conformal (utg)
+    //   66: Conformal -> Rectifying (gtu)
+    let cgb = auxlat_series(n, 12)
+    let cbg = auxlat_series(n, 87)
+    let utg = auxlat_series(n, 108)
+    let gtu = auxlat_series(n, 66)
+    let qn = k0 * rectifying_radius(n)
+    let z = auxlat_convert(phi0, cbg)
+    let zb = -qn * auxlat_convert(z, gtu)
+    Tmerc { qn, zb, cgb, cbg, utg, gtu }
+}
+
+pub fn Tmerc.fwd(tm: Tmerc, lam: f64, phi: f64) -> Option<Point2> {
+    let cn0 = auxlat_convert(phi, tm.cbg)
+    let (sin_cn, cos_cn) = std.f64.sin_cos(cn0)
+    let (sin_ce, cos_ce) = std.f64.sin_cos(lam)
+    let cos_cn_cos_ce = cos_cn * cos_ce
+    let cn = std.f64.atan2(sin_cn, cos_cn_cos_ce)
+    let inv_denom_tan_ce = 1.0 / std.f64.hypot(sin_cn, cos_cn_cos_ce)
+    let tan_ce = sin_ce * cos_cn * inv_denom_tan_ce
+    let ce = terrio_crs.math.asinh(tan_ce)
+    let two_inv = 2.0 * inv_denom_tan_ce
+    let two_inv_sq = two_inv * inv_denom_tan_ce
+    let tmp_r = cos_cn_cos_ce * two_inv_sq
+    let sin_arg_r = sin_cn * tmp_r
+    let cos_arg_r = cos_cn_cos_ce * tmp_r - 1.0
+    let sinh_arg_i = tan_ce * two_inv
+    let cosh_arg_i = two_inv_sq - 1.0
+    let d = clen_s(tm.gtu, sin_arg_r, cos_arg_r, sinh_arg_i, cosh_arg_i)
+    let cn_f = cn + d.x
+    let ce_f = ce + d.y
+    if std.f64.abs(ce_f) > 2.623395162778 {
+        return .None
+    }
+    .Some(Point2 { x: tm.qn * ce_f, y: tm.qn * cn_f + tm.zb })
+}
+
+pub fn Tmerc.inv(tm: Tmerc, x: f64, y: f64) -> Option<Point2> {
+    let cn = (y - tm.zb) / tm.qn
+    let ce = x / tm.qn
+    if std.f64.abs(ce) > 2.623395162778 {
+        return .None
+    }
+    let (sin_arg_r, cos_arg_r) = std.f64.sin_cos(2.0 * cn)
+    let exp_2_ce = std.f64.exp(2.0 * ce)
+    let half_inv = 0.5 / exp_2_ce
+    let sinh_arg_i = 0.5 * exp_2_ce - half_inv
+    let cosh_arg_i = 0.5 * exp_2_ce + half_inv
+    let d = clen_s(tm.utg, sin_arg_r, cos_arg_r, sinh_arg_i, cosh_arg_i)
+    let cn_f = cn + d.x
+    let ce_f = ce + d.y
+    let (sin_cn, cos_cn) = std.f64.sin_cos(cn_f)
+    let sinh_ce = std.f64.sinh(ce_f)
+    let lam = std.f64.atan2(sinh_ce, cos_cn)
+    let modulus_ce = std.f64.hypot(sinh_ce, cos_cn)
+    let rr = std.f64.hypot(sin_cn, modulus_ce)
+    let cn_lat = std.f64.atan2(sin_cn, modulus_ce)
+    let phi = auxlat_convert_sc(cn_lat, sin_cn / rr, modulus_ce / rr, tm.cgb)
+    .Some(Point2 { x: lam, y: phi })
+}
+
+// -----------------------------------------------------------------------------
+// Mercator & Web Mercator (`merc`)
+// -----------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Merc {
+    pub e: f64
+    pub k0: f64
+}
+
+pub fn Merc.new(ell: terrio_crs.math.Ell, k0_in: f64, lat_ts: Option<f64>) -> Merc fails { CrsError } {
+    let k0 = if lat_ts is .Some(ts) {
+        let phits = std.f64.abs(ts)
+        if phits >= terrio_crs.math.HALF_PI {
+            fail CrsError { message: "merc: lat_ts must be less than 90 degrees" }
+        }
+        if ell.es != 0.0 {
+            terrio_crs.math.msfn(std.f64.sin(phits), std.f64.cos(phits), ell.es)
+        } else {
+            std.f64.cos(phits)
+        }
+    } else {
+        k0_in
+    }
+    Merc { e: ell.e, k0 }
+}
+
+pub fn Merc.fwd(m: Merc, lam: f64, phi: f64) -> Option<Point2> {
+    let y = if m.e == 0.0 {
+        terrio_crs.math.asinh(std.f64.tan(phi))
+    } else {
+        let (sphi, cphi) = std.f64.sin_cos(phi)
+        terrio_crs.math.asinh(sphi / cphi) - m.e * terrio_crs.math.atanh(m.e * sphi)
+    }
+    if !std.f64.is_finite(y) {
+        return .None
+    }
+    .Some(Point2 { x: m.k0 * lam, y: m.k0 * y })
+}
+
+pub fn Merc.inv(m: Merc, x: f64, y: f64) -> Option<Point2> {
+    let phi = if m.e == 0.0 {
+        std.f64.atan(std.f64.sinh(y / m.k0))
+    } else {
+        std.f64.atan(terrio_crs.math.sinhpsi2tanphi(std.f64.sinh(y / m.k0), m.e))
+    }
+    .Some(Point2 { x: x / m.k0, y: phi })
+}
+
+// -----------------------------------------------------------------------------
+// Lambert Conformal Conic 1SP & 2SP (`lcc`)
+// -----------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Lcc {
+    pub e: f64
+    pub n: f64
+    pub c: f64
+    pub rho0: f64
+    pub k0: f64
+    pub ellips: bool
+}
+
+pub fn Lcc.new(
+    ell: terrio_crs.math.Ell,
+    phi0: f64,
+    phi1: f64,
+    phi2: f64,
+    k0: f64,
+) -> Lcc fails { CrsError } {
+    if std.f64.abs(phi1 + phi2) < 1e-10 {
+        fail CrsError { message: "lcc: lat_1 = -lat_2" }
+    }
+    let e = ell.e
+    let es = ell.es
+    let sinphi = std.f64.sin(phi1)
+    let cosphi = std.f64.cos(phi1)
+    let n = sinphi
+    let secant = std.f64.abs(phi1 - phi2) >= 1e-10
+    if es != 0.0 {
+        let m1 = terrio_crs.math.msfn(sinphi, cosphi, es)
+        let ml1 = terrio_crs.math.tsfn(phi1, sinphi, e)
+        if secant {
+            let sinphi2 = std.f64.sin(phi2)
+            let m2 = terrio_crs.math.msfn(sinphi2, std.f64.cos(phi2), es)
+            let ml2 = terrio_crs.math.tsfn(phi2, sinphi2, e)
+            n = std.f64.ln(m1 / m2) / std.f64.ln(ml1 / ml2)
+        }
+        let c = m1 * std.f64.pow(ml1, -n) / n
+        let rho0 = if std.f64.abs(std.f64.abs(phi0) - terrio_crs.math.HALF_PI) < 1e-10 {
+            0.0
+        } else {
+            c * std.f64.pow(terrio_crs.math.tsfn(phi0, std.f64.sin(phi0), e), n)
+        }
+        Lcc { e, n, c, rho0, k0, ellips: true }
+    } else {
+        if secant {
+            let t1 = std.f64.tan(terrio_crs.math.FORT_PI + 0.5 * phi1)
+            let t2 = std.f64.tan(terrio_crs.math.FORT_PI + 0.5 * phi2)
+            n = std.f64.ln(cosphi / std.f64.cos(phi2)) / std.f64.ln(t2 / t1)
+        }
+        let c = cosphi * std.f64.pow(std.f64.tan(terrio_crs.math.FORT_PI + 0.5 * phi1), n) / n
+        let rho0 = if std.f64.abs(std.f64.abs(phi0) - terrio_crs.math.HALF_PI) < 1e-10 {
+            0.0
+        } else {
+            c * std.f64.pow(std.f64.tan(terrio_crs.math.FORT_PI + 0.5 * phi0), -n)
+        }
+        Lcc { e, n, c, rho0, k0, ellips: false }
+    }
+}
+
+pub fn Lcc.fwd(lcc: Lcc, lam: f64, phi: f64) -> Option<Point2> {
+    let rho = if std.f64.abs(std.f64.abs(phi) - terrio_crs.math.HALF_PI) < 1e-10 {
+        if phi * lcc.n <= 0.0 {
+            return .None
+        }
+        0.0
+    } else if lcc.ellips {
+        lcc.c * std.f64.pow(terrio_crs.math.tsfn(phi, std.f64.sin(phi), lcc.e), lcc.n)
+    } else {
+        lcc.c * std.f64.pow(std.f64.tan(terrio_crs.math.FORT_PI + 0.5 * phi), -lcc.n)
+    }
+    let theta = lam * lcc.n
+    let (st, ct) = std.f64.sin_cos(theta)
+    .Some(Point2 { x: lcc.k0 * (rho * st), y: lcc.k0 * (lcc.rho0 - rho * ct) })
+}
+
+pub fn Lcc.inv(lcc: Lcc, x_in: f64, y_in: f64) -> Option<Point2> {
+    let x = x_in / lcc.k0
+    let y = lcc.rho0 - (y_in / lcc.k0)
+    let rho = std.f64.hypot(x, y)
+    if rho == 0.0 {
+        let pole = if lcc.n > 0.0 { terrio_crs.math.HALF_PI } else { -terrio_crs.math.HALF_PI }
+        return .Some(Point2 { x: 0.0, y: pole })
+    }
+    if lcc.n < 0.0 {
+        rho = -rho
+        x = -x
+        y = -y
+    }
+    let phi = if lcc.ellips {
+        terrio_crs.math.phi2(std.f64.pow(rho / lcc.c, 1.0 / lcc.n), lcc.e)
+    } else {
+        2.0 * std.f64.atan(std.f64.pow(lcc.c / rho, 1.0 / lcc.n)) - terrio_crs.math.HALF_PI
+    }
+    .Some(Point2 { x: std.f64.atan2(x, y) / lcc.n, y: phi })
+}
+
+// -----------------------------------------------------------------------------
+// Albers Equal Area (`aea`)
+// -----------------------------------------------------------------------------
+
+pub struct Aea {
+    pub e: f64
+    pub one_es: f64
+    pub n: f64
+    pub n2: f64
+    pub c: f64
+    pub dd: f64
+    pub rho0: f64
+    pub ec: f64
+    pub ellips: bool
+}
+
+pub fn Aea.new(ell: terrio_crs.math.Ell, phi0: f64, phi1: f64, phi2: f64) -> Aea fails { CrsError } {
+    if std.f64.abs(phi1 + phi2) < 1e-10 {
+        fail CrsError { message: "aea: lat_1 = -lat_2" }
+    }
+    let e = ell.e
+    let es = ell.es
+    let one_es = ell.one_es
+    let sinphi = std.f64.sin(phi1)
+    let cosphi = std.f64.cos(phi1)
+    let n = sinphi
+    let secant = std.f64.abs(phi1 - phi2) >= 1e-10
+    if es > 0.0 {
+        let m1 = terrio_crs.math.msfn(sinphi, cosphi, es)
+        let ml1 = terrio_crs.math.qsfn(sinphi, e, one_es)
+        if secant {
+            let s2 = std.f64.sin(phi2)
+            let c2 = std.f64.cos(phi2)
+            let m2 = terrio_crs.math.msfn(s2, c2, es)
+            let ml2 = terrio_crs.math.qsfn(s2, e, one_es)
+            if ml2 == ml1 {
+                fail CrsError { message: "aea: invalid standard parallels" }
+            }
+            n = (m1 * m1 - m2 * m2) / (ml2 - ml1)
+        }
+        let ec = 1.0 - 0.5 * one_es * std.f64.ln((1.0 - e) / (1.0 + e)) / e
+        let c = m1 * m1 + n * ml1
+        let dd = 1.0 / n
+        let rho0 = dd * std.f64.sqrt(c - n * terrio_crs.math.qsfn(std.f64.sin(phi0), e, one_es))
+        Aea { e, one_es, n, n2: n + n, c, dd, rho0, ec, ellips: true }
+    } else {
+        if secant {
+            n = 0.5 * (n + std.f64.sin(phi2))
+        }
+        let n2 = n + n
+        let c = cosphi * cosphi + n2 * sinphi
+        let dd = 1.0 / n
+        let rho0 = dd * std.f64.sqrt(c - n2 * std.f64.sin(phi0))
+        Aea { e, one_es, n, n2, c, dd, rho0, ec: 0.0, ellips: false }
+    }
+}
+
+priv fn aea_phi1(qs: f64, e: f64, one_es: f64) -> Option<f64> {
+    let phi = std.f64.asin(0.5 * qs)
+    if e < 1e-7 {
+        return .Some(phi)
+    }
+    for _ in 0..15 {
+        let (sinpi, cospi) = std.f64.sin_cos(phi)
+        let con = e * sinpi
+        let com = 1.0 - con * con
+        let dphi = 0.5 * com * com / cospi * (qs / one_es - sinpi / com + 0.5 / e * std.f64.ln((1.0 - con) / (1.0 + con)))
+        phi += dphi
+        if std.f64.abs(dphi) <= 1e-10 {
+            return .Some(phi)
+        }
+    }
+    .None
+}
+
+pub fn Aea.fwd(aea: Aea, lam: f64, phi: f64) -> Option<Point2> {
+    let r2 = aea.c - if aea.ellips {
+        aea.n * terrio_crs.math.qsfn(std.f64.sin(phi), aea.e, aea.one_es)
+    } else {
+        aea.n2 * std.f64.sin(phi)
+    }
+    if r2 < 0.0 {
+        return .None
+    }
+    let rho = aea.dd * std.f64.sqrt(r2)
+    let theta = lam * aea.n
+    let (st, ct) = std.f64.sin_cos(theta)
+    .Some(Point2 { x: rho * st, y: aea.rho0 - rho * ct })
+}
+
+pub fn Aea.inv(aea: Aea, x_in: f64, y_in: f64) -> Option<Point2> {
+    let x = x_in
+    let y = aea.rho0 - y_in
+    let rho = std.f64.hypot(x, y)
+    if rho == 0.0 {
+        let pole = if aea.n > 0.0 { terrio_crs.math.HALF_PI } else { -terrio_crs.math.HALF_PI }
+        return .Some(Point2 { x: 0.0, y: pole })
+    }
+    if aea.n < 0.0 {
+        rho = -rho
+        x = -x
+        y = -y
+    }
+    let q = rho / aea.dd
+    let phi = if aea.ellips {
+        let qp = (aea.c - q * q) / aea.n
+        if std.f64.abs(aea.ec - std.f64.abs(qp)) > 1e-7 {
+            let .Some(solved) = aea_phi1(qp, aea.e, aea.one_es) else { return .None }
+            solved
+        } else if qp < 0.0 {
+            -terrio_crs.math.HALF_PI
+        } else {
+            terrio_crs.math.HALF_PI
+        }
+    } else {
+        let s = (aea.c - q * q) / aea.n2
+        if std.f64.abs(s) <= 1.0 {
+            std.f64.asin(s)
+        } else if s < 0.0 {
+            -terrio_crs.math.HALF_PI
+        } else {
+            terrio_crs.math.HALF_PI
+        }
+    }
+    .Some(Point2 { x: std.f64.atan2(x, y) / aea.n, y: phi })
+}
+
+// -----------------------------------------------------------------------------
+// Stereographic (Polar & Oblique, PROJ's `stere`)
+// -----------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum AzimuthalMode {
+    NPole
+    SPole
+    Equit
+    Obliq
+}
+
+priv fn azimuthal_mode(phi0: f64) -> AzimuthalMode {
+    if std.f64.abs(std.f64.abs(phi0) - terrio_crs.math.HALF_PI) < 1e-10 {
+        if phi0 < 0.0 { .SPole } else { .NPole }
+    } else if std.f64.abs(phi0) < 1e-10 {
+        .Equit
+    } else {
+        .Obliq
+    }
+}
+
+priv fn ssfn(phit: f64, sinphi: f64, e: f64) -> f64 {
+    let se = sinphi * e
+    std.f64.tan(0.5 * (terrio_crs.math.HALF_PI + phit)) * std.f64.pow((1.0 - se) / (1.0 + se), 0.5 * e)
+}
+
+@derive(Copy)
+pub struct Stere {
+    pub mode: AzimuthalMode
+    pub e: f64
+    pub phi0: f64
+    pub akm1: f64
+    pub sin_x1: f64
+    pub cos_x1: f64
+}
+
+pub fn Stere.new(ell: terrio_crs.math.Ell, phi0_in: f64, k0: f64, lat_ts: Option<f64>) -> Stere {
+    let phi0 = if lat_ts is .Some(ts) && std.f64.abs(std.f64.abs(phi0_in) - terrio_crs.math.HALF_PI) < 1e-10 {
+        if ts < 0.0 { -terrio_crs.math.HALF_PI } else { terrio_crs.math.HALF_PI }
+    } else {
+        phi0_in
+    }
+    let phits = if lat_ts is .Some(ts) { std.f64.abs(ts) } else { terrio_crs.math.HALF_PI }
+    let mode = azimuthal_mode(phi0)
+    let e = ell.e
+    let es = ell.es
+    let akm1 = 0.0
+    let sin_x1 = 0.0
+    let cos_x1 = 0.0
+    if es != 0.0 {
+        match mode {
+            .NPole | .SPole => {
+                if std.f64.abs(phits - terrio_crs.math.HALF_PI) < 1e-10 {
+                    akm1 = 2.0 * k0 / std.f64.sqrt(std.f64.pow(1.0 + e, 1.0 + e) * std.f64.pow(1.0 - e, 1.0 - e))
+                } else {
+                    let t = std.f64.sin(phits)
+                    let te = t * e
+                    akm1 = std.f64.cos(phits) / terrio_crs.math.tsfn(phits, t, e) / std.f64.sqrt(1.0 - te * te)
+                }
+            }
+            .Equit | .Obliq => {
+                let (t, cosphi0) = std.f64.sin_cos(phi0)
+                let tan_half = if phi0 < 0.0 { cosphi0 / (1.0 - t) } else { (1.0 + t) / cosphi0 }
+                let big_t = tan_half * std.f64.pow((1.0 - t * e) / (1.0 + t * e), 0.5 * e)
+                let te = t * e
+                akm1 = 2.0 * k0 * cosphi0 / std.f64.sqrt(1.0 - te * te)
+                let bt2 = big_t * big_t
+                sin_x1 = (bt2 - 1.0) / (bt2 + 1.0)
+                cos_x1 = 2.0 * big_t / (bt2 + 1.0)
+            }
+        }
+    } else {
+        match mode {
+            .Obliq => {
+                let (s, c) = std.f64.sin_cos(phi0)
+                sin_x1 = s
+                cos_x1 = c
+                akm1 = 2.0 * k0
+            }
+            .Equit => {
+                akm1 = 2.0 * k0
+            }
+            .NPole | .SPole => {
+                akm1 = if std.f64.abs(phits - terrio_crs.math.HALF_PI) >= 1e-10 {
+                    std.f64.cos(phits) / std.f64.tan(terrio_crs.math.FORT_PI - 0.5 * phits)
+                } else {
+                    2.0 * k0
+                }
+            }
+        }
+    }
+    Stere { mode, e, phi0, akm1, sin_x1, cos_x1 }
+}
+
+pub fn Stere.fwd(st: Stere, lam: f64, phi: f64) -> Option<Point2> {
+    let (sinlam, coslam0) = std.f64.sin_cos(lam)
+    let coslam = coslam0
+    let sinphi = std.f64.sin(phi)
+    if st.e == 0.0 {
+        let cosphi = std.f64.cos(phi)
+        return match st.mode {
+            .Equit | .Obliq => {
+                let denom = if st.mode is .Equit {
+                    1.0 + cosphi * coslam
+                } else {
+                    1.0 + st.sin_x1 * sinphi + st.cos_x1 * cosphi * coslam
+                }
+                if denom <= 1e-10 {
+                    return .None
+                }
+                let a = st.akm1 / denom
+                let x = a * cosphi * sinlam
+                let y = a * if st.mode is .Equit {
+                    sinphi
+                } else {
+                    st.cos_x1 * sinphi - st.sin_x1 * cosphi * coslam
+                }
+                .Some(Point2 { x, y })
+            }
+            .NPole | .SPole => {
+                let p = if st.mode is .NPole {
+                    coslam = -coslam
+                    -phi
+                } else {
+                    phi
+                }
+                if std.f64.abs(p - terrio_crs.math.HALF_PI) < 1e-8 {
+                    return .None
+                }
+                let r = st.akm1 * std.f64.tan(terrio_crs.math.FORT_PI + 0.5 * p)
+                .Some(Point2 { x: sinlam * r, y: r * coslam })
+            }
+        }
+    }
+    let sin_x = 0.0
+    let cos_x = 0.0
+    if st.mode is .Obliq | .Equit {
+        let xang = 2.0 * std.f64.atan(ssfn(phi, sinphi, st.e)) - terrio_crs.math.HALF_PI
+        let (sx, cx) = std.f64.sin_cos(xang)
+        sin_x = sx
+        cos_x = cx
+    }
+    match st.mode {
+        .Obliq => {
+            let denom = st.cos_x1 * (1.0 + st.sin_x1 * sin_x + st.cos_x1 * cos_x * coslam)
+            if denom == 0.0 {
+                return .None
+            }
+            let a = st.akm1 / denom
+            .Some(Point2 {
+                x: a * cos_x * sinlam
+                y: a * (st.cos_x1 * sin_x - st.sin_x1 * cos_x * coslam)
+            })
+        }
+        .Equit => {
+            let denom = 1.0 + cos_x * coslam
+            if denom == 0.0 {
+                return .None
+            }
+            let a = st.akm1 / denom
+            .Some(Point2 { x: a * cos_x * sinlam, y: a * sin_x })
+        }
+        .NPole | .SPole => {
+            let p = phi
+            let sp = sinphi
+            if st.mode is .SPole {
+                p = -phi
+                coslam = -coslam
+                sp = -sinphi
+            }
+            if std.f64.abs(p + terrio_crs.math.HALF_PI) < 1e-8 {
+                return .None
+            }
+            let r = st.akm1 * terrio_crs.math.tsfn(p, sp, st.e)
+            .Some(Point2 { x: r * sinlam, y: -r * coslam })
+        }
+    }
+}
+
+pub fn Stere.inv(st: Stere, x_in: f64, y_in: f64) -> Option<Point2> {
+    let x = x_in
+    let y = y_in
+    let rho = std.f64.hypot(x, y)
+    if st.e == 0.0 {
+        let c = 2.0 * std.f64.atan(rho / st.akm1)
+        let (sinc, cosc) = std.f64.sin_cos(c)
+        let lam = 0.0
+        let phi = match st.mode {
+            .Equit => {
+                if cosc != 0.0 || x != 0.0 {
+                    lam = std.f64.atan2(x * sinc, cosc * rho)
+                }
+                if std.f64.abs(rho) <= 1e-10 { 0.0 } else { std.f64.asin(y * sinc / rho) }
+            }
+            .Obliq => {
+                let p = if std.f64.abs(rho) <= 1e-10 {
+                    st.phi0
+                } else {
+                    std.f64.asin(cosc * st.sin_x1 + y * sinc * st.cos_x1 / rho)
+                }
+                let cc = cosc - st.sin_x1 * std.f64.sin(p)
+                if cc != 0.0 || x != 0.0 {
+                    lam = std.f64.atan2(x * sinc * st.cos_x1, cc * rho)
+                }
+                p
+            }
+            .NPole | .SPole => {
+                if st.mode is .NPole {
+                    y = -y
+                }
+                lam = if x == 0.0 && y == 0.0 { 0.0 } else { std.f64.atan2(x, y) }
+                if std.f64.abs(rho) <= 1e-10 {
+                    st.phi0
+                } else {
+                    std.f64.asin(if st.mode is .SPole { -cosc } else { cosc })
+                }
+            }
+        }
+        return .Some(Point2 { x: lam, y: phi })
+    }
+    let tp = 0.0
+    let phi_l = 0.0
+    let halfpi = 0.0
+    let halfe = 0.0
+    match st.mode {
+        .Obliq | .Equit => {
+            let t = 2.0 * std.f64.atan2(rho * st.cos_x1, st.akm1)
+            let (sinphi, cosphi) = std.f64.sin_cos(t)
+            phi_l = if rho == 0.0 {
+                std.f64.asin(cosphi * st.sin_x1)
+            } else {
+                std.f64.asin(cosphi * st.sin_x1 + (y * sinphi * st.cos_x1 / rho))
+            }
+            tp = std.f64.tan(0.5 * (terrio_crs.math.HALF_PI + phi_l))
+            x *= sinphi
+            y = rho * st.cos_x1 * cosphi - y * st.sin_x1 * sinphi
+            halfpi = terrio_crs.math.HALF_PI
+            halfe = 0.5 * st.e
+        }
+        .NPole | .SPole => {
+            if st.mode is .NPole {
+                y = -y
+            }
+            tp = -rho / st.akm1
+            phi_l = terrio_crs.math.HALF_PI - 2.0 * std.f64.atan(tp)
+            halfpi = -terrio_crs.math.HALF_PI
+            halfe = -0.5 * st.e
+        }
+    }
+    for _ in 0..8 {
+        let sinphi = st.e * std.f64.sin(phi_l)
+        let phi = 2.0 * std.f64.atan(tp * std.f64.pow((1.0 + sinphi) / (1.0 - sinphi), halfe)) - halfpi
+        if std.f64.abs(phi_l - phi) < 1e-10 {
+            let final_phi = if st.mode is .SPole { -phi } else { phi }
+            let lam = if x == 0.0 && y == 0.0 { 0.0 } else { std.f64.atan2(x, y) }
+            return .Some(Point2 { x: lam, y: final_phi })
+        }
+        phi_l = phi
+    }
+    .None
+}
+
+// -----------------------------------------------------------------------------
+// Unified Projection enum
+// -----------------------------------------------------------------------------
+
+pub enum Projection {
+    LongLat
+    Merc(Merc)
+    Tmerc(Tmerc)
+    Lcc(Lcc)
+    Aea(Aea)
+    Stere(Stere)
+}
+
+pub fn Projection.fwd(p: Projection, lam: f64, phi: f64) -> Option<Point2> {
+    match p {
+        .LongLat => .Some(Point2 { x: lam, y: phi })
+        .Merc(m) => Merc.fwd(m, lam, phi)
+        .Tmerc(t) => Tmerc.fwd(t, lam, phi)
+        .Lcc(l) => Lcc.fwd(l, lam, phi)
+        .Aea(a) => Aea.fwd(a, lam, phi)
+        .Stere(s) => Stere.fwd(s, lam, phi)
+    }
+}
+
+pub fn Projection.inv(p: Projection, x: f64, y: f64) -> Option<Point2> {
+    match p {
+        .LongLat => .Some(Point2 { x: x, y: y })
+        .Merc(m) => Merc.inv(m, x, y)
+        .Tmerc(t) => Tmerc.inv(t, x, y)
+        .Lcc(l) => Lcc.inv(l, x, y)
+        .Aea(a) => Aea.inv(a, x, y)
+        .Stere(s) => Stere.inv(s, x, y)
+    }
+}

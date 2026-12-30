@@ -1,0 +1,224 @@
+// Geocentric conversions (Bowring inverse) and 3-/7-parameter Helmert datum transformations.
+// Ported from terrio-crs (derived from PROJ, MIT license).
+
+namespace terrio_crs.datum
+
+/// A 3D coordinate triple `(x, y, z)` in metres (geocentric) or `(lon_rad, lat_rad, h_m)`.
+@derive(Copy)
+pub struct Vec3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+/// Rotation sign convention for 7-parameter Helmert transformations.
+@derive(Copy, Eq)
+pub enum RotationConvention {
+    PositionVector
+    CoordinateFrame
+}
+
+/// Small-angle linear approximation (standard `+towgs84`) or exact trig rotation matrix.
+@derive(Copy, Eq)
+pub enum RotationMode {
+    Approximate
+    Exact
+}
+
+/// Direction for applying a reversible transformation step.
+@derive(Copy, Eq)
+pub enum Direction {
+    Forward
+    Inverse
+}
+
+/// A 3x3 rotation matrix stored in row-major order.
+pub struct Mat3 {
+    pub r00: f64
+    pub r01: f64
+    pub r02: f64
+    pub r10: f64
+    pub r11: f64
+    pub r12: f64
+    pub r20: f64
+    pub r21: f64
+    pub r22: f64
+}
+
+/// 7-parameter Helmert transformation (with optional pivot for Molodensky-Badekas).
+pub struct Helmert {
+    pub t: Vec3
+    pub r: Mat3
+    pub scale: f64
+    pub pivot: Vec3
+}
+
+pub fn Mat3.identity() -> Mat3 {
+    Mat3 {
+        r00: 1.0, r01: 0.0, r02: 0.0
+        r10: 0.0, r11: 1.0, r12: 0.0
+        r20: 0.0, r21: 0.0, r22: 1.0
+    }
+}
+
+priv fn build_rotation(
+    rx_sec: f64,
+    ry_sec: f64,
+    rz_sec: f64,
+    convention: RotationConvention,
+    mode: RotationMode,
+) -> Mat3 {
+    let f = rx_sec * terrio_crs.math.SEC_TO_RAD
+    let th = ry_sec * terrio_crs.math.SEC_TO_RAD
+    let p = rz_sec * terrio_crs.math.SEC_TO_RAD
+    let m = match mode {
+        .Exact => {
+            let (sf, cf) = std.f64.sin_cos(f)
+            let (st, ct) = std.f64.sin_cos(th)
+            let (sp, cp) = std.f64.sin_cos(p)
+            Mat3 {
+                r00: ct * cp, r01: cf * sp + sf * st * cp, r02: sf * sp - cf * st * cp
+                r10: -ct * sp, r11: cf * cp - sf * st * sp, r12: sf * cp + cf * st * sp
+                r20: st, r21: -sf * ct, r22: cf * ct
+            }
+        }
+        .Approximate => {
+            Mat3 {
+                r00: 1.0, r01: p, r02: -th
+                r10: -p, r11: 1.0, r12: f
+                r20: th, r21: -f, r22: 1.0
+            }
+        }
+    }
+    match convention {
+        .PositionVector => Mat3 {
+            r00: m.r00, r01: m.r10, r02: m.r20
+            r10: m.r01, r11: m.r11, r12: m.r21
+            r20: m.r02, r21: m.r12, r22: m.r22
+        }
+        .CoordinateFrame => m
+    }
+}
+
+/// Build a Helmert transform from PROJ `+towgs84=dx,dy,dz,rx,ry,rz,ds` (position vector, approximate).
+pub fn Helmert.from_towgs84(dx: f64, dy: f64, dz: f64, rx: f64, ry: f64, rz: f64, ds_ppm: f64) -> Helmert {
+    Helmert {
+        t: Vec3 { x: dx, y: dy, z: dz }
+        r: build_rotation(rx, ry, rz, .PositionVector, .Approximate)
+        scale: 1.0 + ds_ppm * 1e-6
+        pivot: Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    }
+}
+
+/// Build a general Helmert transform with explicit convention, rotation mode, and pivot.
+pub fn Helmert.from_params(
+    t: Vec3,
+    rot_sec: Vec3,
+    ds_ppm: f64,
+    convention: RotationConvention,
+    mode: RotationMode,
+    pivot: Vec3,
+) -> Helmert {
+    Helmert {
+        t: t
+        r: build_rotation(rot_sec.x, rot_sec.y, rot_sec.z, convention, mode)
+        scale: 1.0 + ds_ppm * 1e-6
+        pivot: pivot
+    }
+}
+
+pub fn Helmert.apply(h: Helmert, v: Vec3, dir: Direction) -> Vec3 {
+    match dir {
+        .Inverse => {
+            let dx = v.x - h.t.x - h.pivot.x
+            let dy = v.y - h.t.y - h.pivot.y
+            let dz = v.z - h.t.z - h.pivot.z
+            Vec3 {
+                x: (h.r.r00 * dx + h.r.r10 * dy + h.r.r20 * dz) / h.scale + h.pivot.x
+                y: (h.r.r01 * dx + h.r.r11 * dy + h.r.r21 * dz) / h.scale + h.pivot.y
+                z: (h.r.r02 * dx + h.r.r12 * dy + h.r.r22 * dz) / h.scale + h.pivot.z
+            }
+        }
+        .Forward => {
+            let dx = v.x - h.pivot.x
+            let dy = v.y - h.pivot.y
+            let dz = v.z - h.pivot.z
+            Vec3 {
+                x: h.scale * (h.r.r00 * dx + h.r.r01 * dy + h.r.r02 * dz) + h.t.x + h.pivot.x
+                y: h.scale * (h.r.r10 * dx + h.r.r11 * dy + h.r.r12 * dz) + h.t.y + h.pivot.y
+                z: h.scale * (h.r.r20 * dx + h.r.r21 * dy + h.r.r22 * dz) + h.t.z + h.pivot.z
+            }
+        }
+    }
+}
+
+/// Geodetic `(lon_rad, lat_rad, h_m)` to geocentric `(X, Y, Z)` in metres.
+pub fn to_cart(ell: terrio_crs.math.Ell, lon: f64, lat: f64, h: f64) -> Vec3 {
+    let (sp, cp) = std.f64.sin_cos(lat)
+    let (sl, cl) = std.f64.sin_cos(lon)
+    let n = ell.a / std.f64.sqrt(1.0 - ell.es * sp * sp)
+    Vec3 {
+        x: (n + h) * cp * cl
+        y: (n + h) * cp * sl
+        z: (n * ell.one_es + h) * sp
+    }
+}
+
+/// Geocentric `(X, Y, Z)` to geodetic `(lon_rad, lat_rad, h_m)` via Bowring's formula (PROJ 9.7 `cart.cpp`).
+pub fn from_cart(ell: terrio_crs.math.Ell, v: Vec3) -> Vec3 {
+    let xn = v.x / ell.a
+    let yn = v.y / ell.a
+    let zn = v.z / ell.a
+    let p = std.f64.hypot(xn, yn)
+    let b_a = std.f64.sqrt(ell.one_es)
+    let norm = std.f64.hypot(zn, p * b_a)
+    let c = if norm == 0.0 { 1.0 } else { p * b_a / norm }
+    let s = if norm == 0.0 { 0.0 } else { zn / norm }
+    let y_phi = zn + ell.es / ell.one_es * b_a * s * s * s
+    let x_phi = p - ell.es * c * c * c
+    let norm_phi = std.f64.hypot(y_phi, x_phi)
+    let cp = if norm_phi == 0.0 { 1.0 } else { x_phi / norm_phi }
+    let sp = if norm_phi == 0.0 { 0.0 } else { y_phi / norm_phi }
+    let lat = if x_phi <= 0.0 {
+        cp = 0.0
+        sp = if v.z >= 0.0 { 1.0 } else { -1.0 }
+        sp * terrio_crs.math.HALF_PI
+    } else {
+        std.f64.atan(y_phi / x_phi)
+    }
+    let h = if cp < 1e-6 {
+        let b2 = b_a * b_a
+        let radius = ell.a * std.f64.sqrt((cp * cp + b2 * b2 * sp * sp) / (cp * cp + b2 * sp * sp))
+        std.f64.abs(v.z) - radius
+    } else {
+        let n = ell.a / std.f64.sqrt(1.0 - ell.es * sp * sp)
+        ell.a * p / cp - n
+    }
+    Vec3 {
+        x: std.f64.atan2(yn, xn)
+        y: lat
+        z: h
+    }
+}
+
+/// Transform geodetic `(lon_rad, lat_rad, h_m)` on `src_ell` to WGS 84 geodetic via Helmert.
+pub fn geodetic_to_wgs84(src_ell: terrio_crs.math.Ell, h: Helmert, lon: f64, lat: f64, z: f64) -> Option<Vec3> {
+    if std.f64.abs(lat) > terrio_crs.math.HALF_PI + 1e-12 {
+        return .None
+    }
+    let clamped = std.f64.clamp(lat, -terrio_crs.math.HALF_PI, terrio_crs.math.HALF_PI)
+    let xyz = to_cart(src_ell, lon, clamped, z)
+    let wgs_xyz = Helmert.apply(h, xyz, .Forward)
+    .Some(from_cart(terrio_crs.math.Ell.wgs84(), wgs_xyz))
+}
+
+/// Transform WGS 84 geodetic `(lon_rad, lat_rad, h_m)` to `dst_ell` geodetic via inverse Helmert.
+pub fn geodetic_from_wgs84(dst_ell: terrio_crs.math.Ell, h: Helmert, lon: f64, lat: f64, z: f64) -> Option<Vec3> {
+    if std.f64.abs(lat) > terrio_crs.math.HALF_PI + 1e-12 {
+        return .None
+    }
+    let clamped = std.f64.clamp(lat, -terrio_crs.math.HALF_PI, terrio_crs.math.HALF_PI)
+    let xyz = to_cart(terrio_crs.math.Ell.wgs84(), lon, clamped, z)
+    let dst_xyz = Helmert.apply(h, xyz, .Inverse)
+    .Some(from_cart(dst_ell, dst_xyz))
+}

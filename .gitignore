@@ -1,0 +1,14 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/terrio_crs
+
+# Built binaries and WASM artifacts
+web/*.wasm
+terrio-crs
+*.wasm
