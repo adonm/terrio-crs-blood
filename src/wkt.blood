@@ -1235,6 +1235,86 @@ priv fn has_wkt_proj_params(node: WktNode) -> bool {
     false
 }
 
+/// Whether a stated projection method names the same method and variant as `cat`.
+priv fn wkt_method_matches(method_raw: str, cat: terrio_crs.Crs) -> bool {
+    let .Some(pn) = map_wkt_method(method_raw) else { return false }
+    if pn != terrio_crs.proj.Projection.method_name(cat.proj) {
+        return false
+    }
+    let mnorm = normalize_key(method_raw)
+    if pn == "lcc" {
+        let expected = normalize_key(wkt1_method_name(pn, cat.params))
+        return !(mnorm.contains("1sp") && expected.contains("2sp"))
+            && !(mnorm.contains("2sp") && expected.contains("1sp"))
+    }
+    if pn == "omerc" {
+        let center = mnorm == "hotineobliquemercatorazimuthcenter" || mnorm == "hotineobliquemercatorvariantb"
+        return center == cat.params.no_uoff
+    }
+    if pn == "krovak" || pn == "mod_krovak" {
+        if mnorm.contains("southorientated") {
+            return cat.params.czech
+        }
+        if mnorm.contains("northorientated") {
+            return !cat.params.czech
+        }
+    }
+    true
+}
+
+/// Whether every component stated by a PROJCS/PROJCRS without PARAMETER nodes agrees
+/// with the catalog CRS named by its authority code. Omitted components are accepted;
+/// a conflicting one means the definition was customized and must not be replaced.
+priv fn abbreviated_def_matches(node: WktNode, cat: terrio_crs.Crs) -> bool fails { terrio_crs.proj.CrsError } {
+    if cat.is_geographic || cat.is_geocentric || find_child(node, "EXTENSION").is_some() {
+        return false
+    }
+    let mraw = extract_wkt_method_raw(node) ?? ""
+    if !wkt_method_matches(mraw, cat) {
+        return false
+    }
+    if find_linear_unit(node)? is .Some(v) && std.f64.abs(v - cat.to_meter) > 1e-9 {
+        return false
+    }
+    let dirs: Vec<str> = []
+    collect_axis_directions(node, mut dirs)
+    if dirs.len() >= 2 && (projected_axis_code(dirs[0], dirs[1]) ?? "enu") != axis_code_for_crs(cat) {
+        return false
+    }
+    let geog_opt: Option<WktNode> = if find_child(node, "GEOGCS") is .Some(g) {
+        .Some(g)
+    } else {
+        find_child(node, "BASEGEOGCRS")
+    }
+    let .Some(geog) = geog_opt else { return true }
+    if extract_epsg_id(geog) is .Some(gc) && cat.geog_code != 0 && gc != cat.geog_code {
+        return false
+    }
+    let datum_opt: Option<WktNode> = if find_child(geog, "DATUM") is .Some(d) {
+        .Some(d)
+    } else {
+        find_child(geog, "ENSEMBLE")
+    }
+    let .Some(datum) = datum_opt else { return true }
+    if map_known_datum_name(first_text(datum), extract_epsg_id(datum)) is .Some(stated) {
+        if map_known_datum_name("", .Some(cat.datum_code)) is .Some(expected) && stated != expected {
+            return false
+        }
+    }
+    let spec = "+proj=longlat"
+    let _ = collect_geog_proj_bits(geog, false, mut spec)?
+    let mnorm = normalize_key(mraw)
+    if mnorm == "popularvisualisationpseudomercator" || mnorm == "mercatorauxiliarysphere" {
+        // Same spherical radius that parse_wkt_explicit applies for this method.
+        spec.push(" +R=6378137")
+    }
+    let base = terrio_crs.Crs.from_proj(spec)?
+    if !terrio_crs.math.Ell.eq_approx(base.ell, cat.ell) {
+        return false
+    }
+    find_child(geog, "PRIMEM").is_none() || std.f64.abs(base.pm_rad - cat.pm_rad) <= 1e-9
+}
+
 priv fn parse_wkt_node(node: WktNode) -> terrio_crs.Crs fails { terrio_crs.proj.CrsError } {
     if !has_custom_towgs84(node) {
         if extract_epsg_id(node) is .Some(code) {
@@ -1243,12 +1323,8 @@ priv fn parse_wkt_node(node: WktNode) -> terrio_crs.Crs fails { terrio_crs.proj.
                     return cat_crs
                 }
                 if node.keyword == "PROJCS" || node.keyword == "PROJCRS" {
-                    if !has_wkt_proj_params(node) {
-                        let lu = find_linear_unit(node)?
-                        let unit_ok = if lu is .Some(v) { std.f64.abs(v - cat_crs.to_meter) <= 1e-6 } else { true }
-                        if unit_ok {
-                            return cat_crs
-                        }
+                    if !has_wkt_proj_params(node) && abbreviated_def_matches(node, cat_crs)? {
+                        return cat_crs
                     }
                     if extract_wkt_method_raw(node) is .Some(mraw) && map_wkt_method(mraw).is_none() {
                         // Still validate linear unit before taking unmapped-method catalog fallback.
