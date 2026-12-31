@@ -2481,3 +2481,38 @@ test "Crs.identify_epsg matches untagged PROJ and WKT CRSs to EPSG codes" {
     let .Some(id) = Crs.identify_epsg(cat, l93_raw) else { assert false; return }
     assert id == 2154 || id == 9794
 }
+
+test "fast-path national EPSG codes match embedded catalog and aliases (EPSG:900913, CRS:84)" {
+    let cat = terrio_crs.epsg.EpsgCatalog.load()?
+    let checks: [(u32, f64, f64); 11] = [
+        (4269, -122.3321, 47.6062),
+        (4258, 10.0, 50.0),
+        (7844, 151.2093, -33.8688),
+        (26910, -122.3321, 47.6062),
+        (25832, 8.5417, 47.3769),
+        (7856, 151.2093, -33.8688),
+        (26711, -118.2437, 34.0522),
+        (2193, 174.7633, -36.8485),
+        (3006, 18.0686, 59.3293),
+        (3035, 10.0, 52.0),
+        (3978, -95.0, 49.0),
+    ]
+    let wgs84 = Crs.from_epsg(4326)?
+    for (code, lon, lat) in checks {
+        let fast = Crs.from_epsg(code)?
+        let slow = Crs.from_epsg_with_catalog(cat, code)?
+        assert fast.epsg == .Some(code)
+        assert fast.north_east_axes == slow.north_east_axes
+        let tf_fast = Transform.new(wgs84, fast)
+        let tf_slow = Transform.new(wgs84, slow)
+        let p_fast = Transform.transform_2d(tf_fast, lon, lat)?
+        let p_slow = Transform.transform_2d(tf_slow, lon, lat)?
+        assert_near(p_fast.x, p_slow.x, 1e-4)
+        assert_near(p_fast.y, p_slow.y, 1e-4)
+    }
+    // Legacy Web Mercator & OGC CRS:84 aliases
+    let c900913 = Crs.parse("EPSG:900913")?
+    assert c900913.epsg == .Some(3857)
+    let c_crs84 = Crs.parse("CRS:84")?
+    assert c_crs84.epsg == .Some(4326) && !c_crs84.north_east_axes
+}

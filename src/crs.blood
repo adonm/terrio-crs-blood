@@ -983,6 +983,82 @@ pub fn Crs.from_epsg_with_catalog(cat: terrio_crs.epsg.EpsgCatalog, code: u32) -
     fail terrio_crs.proj.CrsError { message: "EPSG:$code not found in embedded EPSG catalog" }
 }
 
+priv fn fast_geog_grs80(code: u32, name: str, datum_code: u32, op_name: str) -> Option<Crs> fails { terrio_crs.proj.CrsError } {
+    let c = Crs.from_proj("+proj=longlat +ellps=GRS80")?
+    .Some(Crs {
+        name: name.clone()
+        epsg: .Some(code)
+        datum_code
+        geog_code: code
+        north_east_axes: true
+        ops: [terrio_crs.datum.DatumOp.identity(op_name)]
+        ..c
+    })
+}
+
+priv fn fast_proj_grs80(
+    code: u32,
+    name: str,
+    proj: str,
+    datum_code: u32,
+    geog_code: u32,
+    op_name: str,
+) -> Option<Crs> fails { terrio_crs.proj.CrsError } {
+    let c = Crs.from_proj(proj)?
+    .Some(Crs {
+        name: name.clone()
+        epsg: .Some(code)
+        datum_code
+        geog_code
+        ops: [terrio_crs.datum.DatumOp.identity(op_name)]
+        ..c
+    })
+}
+
+priv fn fast_nad27_utm(code: u32, zone: u32) -> Option<Crs> fails { terrio_crs.proj.CrsError } {
+    let c = Crs.from_proj("+proj=utm +zone=$zone +a=6378206.4 +rf=294.9786982138982 +units=m")?
+    let h_west = terrio_crs.datum.Helmert.from_towgs84(-8.0, 159.0, 175.0, 0.0, 0.0, 0.0, 0.0)
+    let op_west = terrio_crs.datum.DatumOp {
+        name: "NAD27 to WGS 84 (6)"
+        bounds: [-124.79, 25.83, -89.64, 49.05]
+        accuracy: 7.0
+        keeps_height: true
+        ..terrio_crs.datum.DatumOp.from_towgs84(c.ell, h_west)
+    }
+    let h_east = terrio_crs.datum.Helmert.from_towgs84(-9.0, 161.0, 179.0, 0.0, 0.0, 0.0, 0.0)
+    let op_east = terrio_crs.datum.DatumOp {
+        name: "NAD27 to WGS 84 (5)"
+        bounds: [-89.64, 24.41, -66.91, 49.38]
+        accuracy: 7.0
+        keeps_height: true
+        ..terrio_crs.datum.DatumOp.from_towgs84(c.ell, h_east)
+    }
+    let h_conus = terrio_crs.datum.Helmert.from_towgs84(-8.0, 160.0, 176.0, 0.0, 0.0, 0.0, 0.0)
+    let op_conus = terrio_crs.datum.DatumOp {
+        name: "NAD27 to WGS 84 (4)"
+        bounds: [-124.79, 24.41, -66.91, 49.38]
+        accuracy: 10.0
+        keeps_height: true
+        ..terrio_crs.datum.DatumOp.from_towgs84(c.ell, h_conus)
+    }
+    let h_ak = terrio_crs.datum.Helmert.from_towgs84(-5.0, 135.0, 172.0, 0.0, 0.0, 0.0, 0.0)
+    let op_ak = terrio_crs.datum.DatumOp {
+        name: "NAD27 to WGS 84 (7)"
+        bounds: [-179.15, 51.30, -129.99, 71.40]
+        accuracy: 10.0
+        keeps_height: true
+        ..terrio_crs.datum.DatumOp.from_towgs84(c.ell, h_ak)
+    }
+    .Some(Crs {
+        name: "NAD27 / UTM zone ${zone}N"
+        epsg: .Some(code)
+        datum_code: 6267
+        geog_code: 4267
+        ops: [op_west, op_east, op_conus, op_ak]
+        ..c
+    })
+}
+
 /// Fast-path construction for everyday EPSG codes (avoids decompressing the 2.9 MB table in tight loops/VM).
 priv fn from_epsg_fast(code: u32) -> Option<Crs> fails { terrio_crs.proj.CrsError } {
     if code >= 32601 && code <= 32660 {
@@ -995,15 +1071,37 @@ priv fn from_epsg_fast(code: u32) -> Option<Crs> fails { terrio_crs.proj.CrsErro
         let c = Crs.from_proj("+proj=utm +zone=$zone +south +datum=WGS84 +units=m")?
         return .Some(Crs { name: "WGS 84 / UTM zone ${zone}S", epsg: .Some(code), datum_code: 6326, geog_code: 4326, ..c })
     }
+    if code >= 26901 && code <= 26923 {
+        let zone = code - 26900
+        return fast_proj_grs80(code, "NAD83 / UTM zone ${zone}N", "+proj=utm +zone=$zone +ellps=GRS80 +units=m", 6269, 4269, "NAD83 to WGS 84 (1)")?
+    }
+    if code >= 25828 && code <= 25838 {
+        let zone = code - 25800
+        return fast_proj_grs80(code, "ETRS89 / UTM zone ${zone}N", "+proj=utm +zone=$zone +ellps=GRS80 +units=m", 6258, 4258, "ETRS89 to WGS 84 (1)")?
+    }
+    if code >= 7846 && code <= 7859 {
+        let zone = code - 7800
+        return fast_proj_grs80(code, "GDA2020 / MGA zone $zone", "+proj=utm +zone=$zone +south +ellps=GRS80 +units=m", 1168, 7844, "GDA2020 to WGS 84 (2)")?
+    }
+    if code >= 26701 && code <= 26722 {
+        return fast_nad27_utm(code, code - 26700)?
+    }
     match code {
         4326 => {
             let c = Crs.from_proj("+proj=longlat +datum=WGS84")?
             .Some(Crs { name: "WGS 84", epsg: .Some(4326), datum_code: 6326, geog_code: 4326, north_east_axes: true, ..c })
         }
-        3857 => {
+        3857 | 900913 => {
             let c = Crs.from_proj("+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m")?
             .Some(Crs { name: "WGS 84 / Pseudo-Mercator", epsg: .Some(3857), datum_code: 6326, geog_code: 4326, ..c })
         }
+        4269 => fast_geog_grs80(4269, "NAD83", 6269, "NAD83 to WGS 84 (1)")?
+        4258 => fast_geog_grs80(4258, "ETRS89", 6258, "ETRS89 to WGS 84 (1)")?
+        7844 => fast_geog_grs80(7844, "GDA2020", 1168, "GDA2020 to WGS 84 (2)")?
+        2193 => fast_proj_grs80(2193, "NZGD2000 / New Zealand Transverse Mercator 2000", "+proj=tmerc +lat_0=0 +lon_0=173 +k=0.9996 +x_0=1600000 +y_0=10000000 +ellps=GRS80 +units=m", 6167, 4167, "NZGD2000 to WGS 84 (1)")?
+        3006 => fast_proj_grs80(3006, "ETRS89-SWE [SWEREF 99 TM]", "+proj=utm +zone=33 +ellps=GRS80 +units=m", 6619, 4619, "SWEREF99 to WGS 84 (1)")?
+        3035 => fast_proj_grs80(3035, "ETRS89-extended / LAEA Europe", "+proj=laea +lat_0=52 +lon_0=10 +x_0=4321000 +y_0=3210000 +ellps=GRS80 +units=m", 6258, 4258, "ETRS89 to WGS 84 (1)")?
+        3978 => fast_proj_grs80(3978, "NAD83 / Canada Atlas Lambert", "+proj=lcc +lat_0=49 +lon_0=-95 +lat_1=49 +lat_2=77 +x_0=0 +y_0=0 +ellps=GRS80 +units=m", 6269, 4269, "NAD83 to WGS 84 (1)")?
         5070 => {
             let c = Crs.from_proj("+proj=aea +lat_0=23 +lon_0=-96 +lat_1=29.5 +lat_2=45.5 +x_0=0 +y_0=0 +datum=NAD83 +units=m")?
             .Some(Crs {
@@ -1190,7 +1288,7 @@ priv fn classify_spec(raw: str) -> ParsedSpec fails { terrio_crs.proj.CrsError }
     }
     match lower {
         "wgs84" => .Epsg { code: 4326, force_xy: false }
-        "crs84" | "ogc:crs84" => .Epsg { code: 4326, force_xy: true }
+        "crs84" | "crs:84" | "ogc:crs84" => .Epsg { code: 4326, force_xy: true }
         "nad83" => .Epsg { code: 4269, force_xy: false }
         "etrs89" => .Epsg { code: 4258, force_xy: false }
         "nad27" => .Epsg { code: 4267, force_xy: false }
