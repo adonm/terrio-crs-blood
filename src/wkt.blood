@@ -1255,6 +1255,15 @@ priv fn wkt_method_matches(method_raw: str, cat: terrio_crs.Crs) -> bool {
             return std.f64.abs(cat.params.k_0 - 1.0) < 1e-9
         }
     }
+    if pn == "stere" {
+        // Variant A is defined by a scale at the pole, variant B by a standard parallel.
+        if mnorm == "polarstereographicvarianta" {
+            return std.f64.abs(std.f64.abs(cat.params.lat_ts ?? 90.0) - 90.0) < 1e-9
+        }
+        if mnorm == "polarstereographicvariantb" {
+            return std.f64.abs(cat.params.k_0 - 1.0) < 1e-9
+        }
+    }
     if pn == "omerc" {
         let center = mnorm == "hotineobliquemercatorazimuthcenter" || mnorm == "hotineobliquemercatorvariantb"
         return center == cat.params.no_uoff
@@ -1272,6 +1281,8 @@ priv fn wkt_method_matches(method_raw: str, cat: terrio_crs.Crs) -> bool {
 
 /// Whether a stated DATUM/ENSEMBLE agrees with the catalog datum. A name that is not
 /// recognized conflicts with a recognized catalog datum unless the base CRS code matched.
+/// When neither side is recognized there is no evidence of a conflict, so the authority
+/// code decides and the ellipsoid and prime meridian are still compared by the caller.
 priv fn stated_datum_matches(datum: WktNode, base_code_matches: bool, cat_datum: u32) -> bool {
     let code = extract_epsg_id(datum)
     if cat_datum == 0 || code == .Some(cat_datum) {
@@ -1301,6 +1312,9 @@ priv fn abbreviated_def_matches(node: WktNode, cat: terrio_crs.Crs) -> bool fail
     }
     let dirs: Vec<str> = []
     collect_axis_directions(node, mut dirs)
+    if dirs.len() == 1 {
+        return false
+    }
     if dirs.len() >= 2 && (projected_axis_code(dirs[0], dirs[1]) ?? "enu") != axis_code_for_crs(cat) {
         return false
     }
@@ -1322,7 +1336,7 @@ priv fn abbreviated_def_matches(node: WktNode, cat: terrio_crs.Crs) -> bool fail
     } else {
         find_child(geog, "ENSEMBLE")
     }
-    let .Some(datum) = datum_opt else { return true }
+    let .Some(datum) = datum_opt else { return find_child(geog, "PRIMEM").is_none() }
     if !stated_datum_matches(datum, base_code_matches, cat.datum_code) {
         return false
     }
@@ -1337,7 +1351,8 @@ priv fn abbreviated_def_matches(node: WktNode, cat: terrio_crs.Crs) -> bool fail
     if !terrio_crs.math.Ell.eq_approx(base.ell, cat.ell) {
         return false
     }
-    find_child(geog, "PRIMEM").is_none() || std.f64.abs(base.pm_rad - cat.pm_rad) <= 1e-9
+    // An omitted PRIMEM means Greenwich, which `base` already carries.
+    std.f64.abs(base.pm_rad - cat.pm_rad) <= 1e-9
 }
 
 priv fn parse_wkt_node(node: WktNode) -> terrio_crs.Crs fails { terrio_crs.proj.CrsError } {

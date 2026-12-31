@@ -2552,4 +2552,23 @@ test "WKT abbreviated authority snippets reject the catalog CRS when a stated co
     assert resolves_to(abbreviated_projcs(wgs84, "Mercator_1SP", metre, 3395), 3395)
     assert resolves_to(abbreviated_projcs(wgs84, "Mercator_2SP", metre, 3994), 3994)
     assert !resolves_to(abbreviated_projcs(wgs84, "Mercator_1SP", metre, 3994), 3994)
+    assert resolves_to(abbreviated_projcs(wgs84, "Polar Stereographic (variant B)", metre, 3413), 3413)
+    assert !resolves_to(abbreviated_projcs(wgs84, "Polar Stereographic (variant A)", metre, 3413), 3413)
+    assert resolves_to(abbreviated_projcs(wgs84, "Polar Stereographic (variant A)", metre, 32661), 32661)
+    assert !resolves_to(abbreviated_projcs(wgs84, "Polar Stereographic (variant B)", metre, 32661), 32661)
+
+    // Incomplete components that cannot be confirmed: one axis, or a prime meridian without a datum.
+    assert !resolves_to(abbreviated_projcs(airy, tm, "$metre,AXIS[\"N\",NORTH]", 27700), 27700)
+    assert !resolves_to(abbreviated_projcs("GEOGCS[\"x\",PRIMEM[\"Paris\",2.33722917]]", tm, metre, 27700), 27700)
+
+    // An omitted PRIMEM means Greenwich, so it conflicts with a Paris-based catalog CRS.
+    let ntf = r#"GEOGCS["NTF",DATUM["Nouvelle_Triangulation_Francaise",SPHEROID["Clarke 1880 (IGN)",6378249.2,293.466021293627]],PRIMEM["Paris",2.33722917],UNIT["degree",0.0174532925199433]]"#
+    assert resolves_to(abbreviated_projcs(ntf, "Lambert_Conformal_Conic_1SP", metre, 27572), 27572)
+    let ntf_no_pm = ntf.replace("PRIMEM[\"Paris\",2.33722917],", "")
+    assert !resolves_to(abbreviated_projcs(ntf_no_pm, "Lambert_Conformal_Conic_1SP", metre, 27572), 27572)
+
+    // Catalog datum outside the known-name table (EPSG:2154 uses RGF93).
+    assert !resolves_to(abbreviated_projcs(nad83, "Lambert_Conformal_Conic_2SP", metre, 2154), 2154)
+    let rgf93 = nad83.replace("North_American_Datum_1983", "Reseau_Geodesique_Francais_1993")
+    assert resolves_to(abbreviated_projcs(rgf93, "Lambert_Conformal_Conic_2SP", metre, 2154), 2154)
 }
