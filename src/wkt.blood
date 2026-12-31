@@ -1243,9 +1243,17 @@ priv fn wkt_method_matches(method_raw: str, cat: terrio_crs.Crs) -> bool {
     }
     let mnorm = normalize_key(method_raw)
     if pn == "lcc" {
-        let expected = normalize_key(wkt1_method_name(pn, cat.params))
-        return !(mnorm.contains("1sp") && expected.contains("2sp"))
-            && !(mnorm.contains("2sp") && expected.contains("1sp"))
+        let cat_two_sp = wkt1_method_name(pn, cat.params).ends_with("2SP")
+        return !(mnorm.contains("1sp") && cat_two_sp) && !(mnorm.contains("2sp") && !cat_two_sp)
+    }
+    if pn == "merc" {
+        // With `lat_ts` 0 and `k_0` 1 the two variants are the same projection.
+        if mnorm == "mercator1sp" || mnorm == "mercatorvarianta" {
+            return std.f64.abs(cat.params.lat_ts ?? 0.0) < 1e-9
+        }
+        if mnorm == "mercator2sp" || mnorm == "mercatorvariantb" {
+            return std.f64.abs(cat.params.k_0 - 1.0) < 1e-9
+        }
     }
     if pn == "omerc" {
         let center = mnorm == "hotineobliquemercatorazimuthcenter" || mnorm == "hotineobliquemercatorvariantb"
@@ -1260,6 +1268,21 @@ priv fn wkt_method_matches(method_raw: str, cat: terrio_crs.Crs) -> bool {
         }
     }
     true
+}
+
+/// Whether a stated DATUM/ENSEMBLE agrees with the catalog datum. A name that is not
+/// recognized conflicts with a recognized catalog datum unless the base CRS code matched.
+priv fn stated_datum_matches(datum: WktNode, base_code_matches: bool, cat_datum: u32) -> bool {
+    let code = extract_epsg_id(datum)
+    if cat_datum == 0 || code == .Some(cat_datum) {
+        return true
+    }
+    let stated = map_known_datum_name(first_text(datum).replace(" ensemble", ""), code)
+    let expected = map_known_datum_name("", .Some(cat_datum))
+    if stated.is_none() {
+        return base_code_matches || (code.is_none() && expected.is_none())
+    }
+    stated == expected
 }
 
 /// Whether every component stated by a PROJCS/PROJCRS without PARAMETER nodes agrees
@@ -1287,8 +1310,12 @@ priv fn abbreviated_def_matches(node: WktNode, cat: terrio_crs.Crs) -> bool fail
         find_child(node, "BASEGEOGCRS")
     }
     let .Some(geog) = geog_opt else { return true }
-    if extract_epsg_id(geog) is .Some(gc) && cat.geog_code != 0 && gc != cat.geog_code {
-        return false
+    let base_code_matches = false
+    if extract_epsg_id(geog) is .Some(gc) && cat.geog_code != 0 {
+        if gc != cat.geog_code {
+            return false
+        }
+        base_code_matches = true
     }
     let datum_opt: Option<WktNode> = if find_child(geog, "DATUM") is .Some(d) {
         .Some(d)
@@ -1296,10 +1323,8 @@ priv fn abbreviated_def_matches(node: WktNode, cat: terrio_crs.Crs) -> bool fail
         find_child(geog, "ENSEMBLE")
     }
     let .Some(datum) = datum_opt else { return true }
-    if map_known_datum_name(first_text(datum), extract_epsg_id(datum)) is .Some(stated) {
-        if map_known_datum_name("", .Some(cat.datum_code)) is .Some(expected) && stated != expected {
-            return false
-        }
+    if !stated_datum_matches(datum, base_code_matches, cat.datum_code) {
+        return false
     }
     let spec = "+proj=longlat"
     let _ = collect_geog_proj_bits(geog, false, mut spec)?

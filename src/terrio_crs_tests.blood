@@ -2500,10 +2500,16 @@ test "WKT abbreviated authority snippets resolve via catalog while preserving ex
     let custom_bng = r#"PROJCS["Custom BNG",GEOGCS["OSGB 1936",DATUM["OSGB_1936",SPHEROID["Airy 1830",6377563.396,299.3249646]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",49],PARAMETER["central_meridian",-2],PARAMETER["scale_factor",0.9996012717],PARAMETER["false_easting",999999],PARAMETER["false_northing",-100000],UNIT["metre",1],AUTHORITY["EPSG","27700"]]"#
     let c_custom = Crs.parse(custom_bng)?
     assert c_custom.epsg.is_none()
+    assert_near(c_custom.x0, 999999.0, 1e-6)
 }
 
 priv fn abbreviated_projcs(geog: str, method: str, tail: str, code: u32) -> str {
     "PROJCS[\"Abbreviated\",$geog,PROJECTION[\"$method\"],$tail,AUTHORITY[\"EPSG\",\"$code\"]]"
+}
+
+priv fn resolves_to(wkt: str, code: u32) -> bool {
+    let r = try Crs.parse(wkt)
+    if r is .Ok(c) { c.epsg == .Some(code) } else { false }
 }
 
 test "WKT abbreviated authority snippets reject the catalog CRS when a stated component conflicts" {
@@ -2515,35 +2521,35 @@ test "WKT abbreviated authority snippets reject the catalog CRS when a stated co
     let tm = "Transverse_Mercator"
 
     // Consistent components, including a matching axis order, resolve.
-    assert Crs.parse(abbreviated_projcs(airy, tm, metre, 27700))?.epsg == .Some(27700)
-    assert Crs.parse(abbreviated_projcs(airy, tm, "$metre,AXIS[\"E\",EAST],AXIS[\"N\",NORTH]", 27700))?.epsg == .Some(27700)
-    assert Crs.parse(abbreviated_projcs(nad83, tm, metre, 26910))?.epsg == .Some(26910)
-    assert Crs.parse(abbreviated_projcs(wgs84, "Popular_Visualisation_Pseudo_Mercator", metre, 3857))?.epsg == .Some(3857)
+    assert resolves_to(abbreviated_projcs(airy, tm, metre, 27700), 27700)
+    assert resolves_to(abbreviated_projcs(airy, tm, "$metre,AXIS[\"E\",EAST],AXIS[\"N\",NORTH]", 27700), 27700)
+    assert resolves_to(abbreviated_projcs(nad83, tm, metre, 26910), 26910)
+    assert resolves_to(abbreviated_projcs(wgs84, "Popular_Visualisation_Pseudo_Mercator", metre, 3857), 3857)
 
     // Projection method, method variant, ellipsoid, and prime meridian conflicts.
-    assert Crs.parse(abbreviated_projcs(airy, "Cassini_Soldner", metre, 27700))?.epsg.is_none()
-    assert Crs.parse(abbreviated_projcs(wgs84, "Mercator_1SP", metre, 3857))?.epsg.is_none()
-    assert Crs.parse(abbreviated_projcs(wgs84, tm, metre, 27700))?.epsg.is_none()
+    assert !resolves_to(abbreviated_projcs(airy, "Cassini_Soldner", metre, 27700), 27700)
+    assert !resolves_to(abbreviated_projcs(wgs84, "Mercator_1SP", metre, 3857), 3857)
+    assert !resolves_to(abbreviated_projcs(wgs84, tm, metre, 27700), 27700)
     let paris = airy.replace("PRIMEM[\"Greenwich\",0]", "PRIMEM[\"Paris\",2.33722917]")
-    assert Crs.parse(abbreviated_projcs(paris, tm, metre, 27700))?.epsg.is_none()
+    assert !resolves_to(abbreviated_projcs(paris, tm, metre, 27700), 27700)
 
     // Same ellipsoid, different datum: by name and by base CRS code.
-    assert Crs.parse(abbreviated_projcs(etrs89, tm, metre, 26910))?.epsg.is_none()
+    assert !resolves_to(abbreviated_projcs(etrs89, tm, metre, 26910), 26910)
     let base_code = r#"PROJCRS["x",BASEGEOGCRS["ETRS89",ID["EPSG",4258]],CONVERSION["UTM zone 10N",METHOD["Transverse Mercator"]],ID["EPSG",26910]]"#
-    assert (try Crs.parse(base_code)) is .Err(_)
+    assert !resolves_to(base_code, 26910)
+    assert resolves_to(base_code.replace("4258", "4269"), 26910)
+    let gda94 = nad83.replace("North_American_Datum_1983", "Geocentric_Datum_of_Australia_1994")
+    assert !resolves_to(abbreviated_projcs(gda94, tm, metre, 26910), 26910)
 
     // Axis order and linear unit conflicts (US survey foot vs international foot).
-    assert Crs.parse(abbreviated_projcs(airy, tm, "$metre,AXIS[\"N\",NORTH],AXIS[\"E\",EAST]", 27700))?.epsg.is_none()
+    assert !resolves_to(abbreviated_projcs(airy, tm, "$metre,AXIS[\"N\",NORTH],AXIS[\"E\",EAST]", 27700), 27700)
     let us_ft = "UNIT[\"US survey foot\",0.304800609601219]"
     let intl_ft = "UNIT[\"foot\",0.3048]"
     let state_plane = "PROJCS[\"NY LI\",$nad83,PROJECTION[\"Lambert_Conformal_Conic_2SP\"],UNITNODE,AUTHORITY[\"EPSG\",\"2263\"]]"
-    assert Crs.parse(state_plane.replace("UNITNODE", us_ft))?.epsg == .Some(2263)
-    let one_sp = try Crs.parse(state_plane.replace("UNITNODE", us_ft).replace("Conic_2SP", "Conic_1SP"))
-    if one_sp is .Ok(c) {
-        assert c.epsg.is_none()
-    }
-    let intl = try Crs.parse(state_plane.replace("UNITNODE", intl_ft))
-    if intl is .Ok(c) {
-        assert c.epsg.is_none()
-    }
+    assert resolves_to(state_plane.replace("UNITNODE", us_ft), 2263)
+    assert !resolves_to(state_plane.replace("UNITNODE", us_ft).replace("Conic_2SP", "Conic_1SP"), 2263)
+    assert !resolves_to(state_plane.replace("UNITNODE", intl_ft), 2263)
+    assert resolves_to(abbreviated_projcs(wgs84, "Mercator_1SP", metre, 3395), 3395)
+    assert resolves_to(abbreviated_projcs(wgs84, "Mercator_2SP", metre, 3994), 3994)
+    assert !resolves_to(abbreviated_projcs(wgs84, "Mercator_1SP", metre, 3994), 3994)
 }
