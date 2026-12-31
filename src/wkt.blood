@@ -1279,7 +1279,8 @@ priv fn wkt_method_matches(method_raw: str, cat: terrio_crs.Crs) -> bool {
     true
 }
 
-/// Whether a stated DATUM/ENSEMBLE agrees with the catalog datum. A name that is not
+/// Whether a stated DATUM/ENSEMBLE agrees with the catalog datum. A stated code must
+/// equal the catalog datum code. Without one, a name that is not
 /// recognized conflicts with a recognized catalog datum unless the base CRS code matched.
 /// When neither side is recognized there is no evidence of a conflict, so the authority
 /// code decides and the ellipsoid and prime meridian are still compared by the caller.
@@ -1288,10 +1289,13 @@ priv fn stated_datum_matches(datum: WktNode, base_code_matches: bool, cat_datum:
     if cat_datum == 0 || code == .Some(cat_datum) {
         return true
     }
-    let stated = map_known_datum_name(first_text(datum).replace(" ensemble", ""), code)
+    if code.is_some() {
+        return false
+    }
+    let stated = map_known_datum_name(first_text(datum).replace(" ensemble", ""), .None)
     let expected = map_known_datum_name("", .Some(cat_datum))
     if stated.is_none() {
-        return base_code_matches || (code.is_none() && expected.is_none())
+        return base_code_matches || expected.is_none()
     }
     stated == expected
 }

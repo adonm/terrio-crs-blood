@@ -2541,6 +2541,11 @@ test "WKT abbreviated authority snippets reject the catalog CRS when a stated co
     let gda94 = nad83.replace("North_American_Datum_1983", "Geocentric_Datum_of_Australia_1994")
     assert !resolves_to(abbreviated_projcs(gda94, tm, metre, 26910), 26910)
 
+    // A conflicting datum code is rejected even when the base CRS code matches.
+    let coded = r#"GEOGCS["NAD83",DATUM["Unlisted",SPHEROID["GRS 1980",6378137,298.257222101],AUTHORITY["EPSG","6269"]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4269"]]"#
+    assert resolves_to(abbreviated_projcs(coded, tm, metre, 26910), 26910)
+    assert !resolves_to(abbreviated_projcs(coded.replace("6269", "6171"), tm, metre, 26910), 26910)
+
     // Axis order and linear unit conflicts (US survey foot vs international foot).
     assert !resolves_to(abbreviated_projcs(airy, tm, "$metre,AXIS[\"N\",NORTH],AXIS[\"E\",EAST]", 27700), 27700)
     let us_ft = "UNIT[\"US survey foot\",0.304800609601219]"
