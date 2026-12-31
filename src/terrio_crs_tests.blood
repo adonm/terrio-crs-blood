@@ -2612,4 +2612,16 @@ test "fast-path national EPSG codes match embedded catalog and aliases (EPSG:900
     assert c900913.epsg == .Some(3857)
     let c_crs84 = Crs.parse("CRS:84")?
     assert c_crs84.epsg == .Some(4326) && !c_crs84.north_east_axes
+    assert Crs.parse_with_catalog(cat, "EPSG:900913")?.epsg == .Some(3857)
+    assert !Crs.parse_with_catalog(cat, "CRS:84")?.north_east_axes
+
+    // In authority order, CRS:84 is lon/lat while EPSG:4326 is lat/lon.
+    let authority = TransformOptions { always_xy: false, ..TransformOptions.default() }
+    let merc = Transform.transform_2d(Transform.from_specs("EPSG:4326", "EPSG:3857")?, -122.0, 37.0)?
+    let from_crs84 = Transform.transform_2d(Transform.from_specs_with_options("CRS:84", "EPSG:900913", authority)?, -122.0, 37.0)?
+    let from_4326 = Transform.transform_2d(Transform.from_specs_with_options("EPSG:4326", "EPSG:900913", authority)?, 37.0, -122.0)?
+    assert_near(from_crs84.x, merc.x, 1e-6)
+    assert_near(from_crs84.y, merc.y, 1e-6)
+    assert_near(from_4326.x, merc.x, 1e-6)
+    assert_near(from_4326.y, merc.y, 1e-6)
 }

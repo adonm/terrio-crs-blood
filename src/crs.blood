@@ -963,6 +963,10 @@ priv fn crs_from_record(
 
 /// Build any of the 8,545+ EPSG CRSs (and 585 compound CRSs) from a preloaded `EpsgCatalog`.
 pub fn Crs.from_epsg_with_catalog(cat: terrio_crs.epsg.EpsgCatalog, code: u32) -> Crs fails { terrio_crs.proj.CrsError } {
+    // Legacy Google Mercator code, absent from the EPSG dataset; resolves to (and reports) EPSG:3857.
+    if code == 900913 {
+        return Crs.from_epsg_with_catalog(cat, 3857)?
+    }
     if terrio_crs.epsg.EpsgCatalog.lookup_crs(cat, code) is .Some(rec) {
         let ops = terrio_crs.epsg.EpsgCatalog.resolve_ops(cat, rec.op_ids)?
         let grid_ops = terrio_crs.epsg.EpsgCatalog.resolve_ops(cat, rec.grid_ids)?
