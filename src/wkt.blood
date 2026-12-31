@@ -1225,6 +1225,16 @@ priv fn extract_wkt_method_raw(node: WktNode) -> Option<str> {
     .None
 }
 
+priv fn has_wkt_proj_params(node: WktNode) -> bool {
+    if find_child(node, "PARAMETER").is_some() {
+        return true
+    }
+    if find_child(node, "CONVERSION") is .Some(conv) {
+        return find_child(conv, "PARAMETER").is_some()
+    }
+    false
+}
+
 priv fn parse_wkt_node(node: WktNode) -> terrio_crs.Crs fails { terrio_crs.proj.CrsError } {
     if !has_custom_towgs84(node) {
         if extract_epsg_id(node) is .Some(code) {
@@ -1233,6 +1243,13 @@ priv fn parse_wkt_node(node: WktNode) -> terrio_crs.Crs fails { terrio_crs.proj.
                     return cat_crs
                 }
                 if node.keyword == "PROJCS" || node.keyword == "PROJCRS" {
+                    if !has_wkt_proj_params(node) {
+                        let lu = find_linear_unit(node)?
+                        let unit_ok = if lu is .Some(v) { std.f64.abs(v - cat_crs.to_meter) <= 1e-6 } else { true }
+                        if unit_ok {
+                            return cat_crs
+                        }
+                    }
                     if extract_wkt_method_raw(node) is .Some(mraw) && map_wkt_method(mraw).is_none() {
                         // Still validate linear unit before taking unmapped-method catalog fallback.
                         let _ = find_linear_unit(node)?

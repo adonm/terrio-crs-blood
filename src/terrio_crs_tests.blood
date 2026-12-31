@@ -2516,3 +2516,23 @@ test "fast-path national EPSG codes match embedded catalog and aliases (EPSG:900
     let c_crs84 = Crs.parse("CRS:84")?
     assert c_crs84.epsg == .Some(4326) && !c_crs84.north_east_axes
 }
+
+test "WKT abbreviated authority snippets resolve via catalog while preserving explicit overrides" {
+    // Abbreviated WKT1 with PROJECTION and AUTHORITY but omitted PARAMETER nodes
+    let abbrev_bng = r#"PROJCS["OSGB 1936 / British National Grid",GEOGCS["OSGB 1936",DATUM["OSGB_1936",SPHEROID["Airy 1830",6377563.396,299.3249646]],AUTHORITY["EPSG","4277"]],PROJECTION["Transverse_Mercator"],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AUTHORITY["EPSG","27700"]]"#
+    let c_bng = Crs.parse(abbrev_bng)?
+    assert c_bng.epsg == .Some(27700)
+    let tf = Transform.new(Crs.from_epsg(4326)?, c_bng)
+    let london = Transform.transform_2d(tf, -0.1276, 51.5074)?
+    assert_near(london.x, 530040.0, 50.0)
+    assert_near(london.y, 180370.0, 50.0)
+
+    // Minimal authority-only PROJCS
+    let min_nad27 = r#"PROJCS["NAD27 / UTM zone 11N",AUTHORITY["EPSG","26711"]]"#
+    assert Crs.parse(min_nad27)?.epsg == .Some(26711)
+
+    // Explicit PARAMETER override must NOT silently fall back to catalog EPSG
+    let custom_bng = r#"PROJCS["Custom BNG",GEOGCS["OSGB 1936",DATUM["OSGB_1936",SPHEROID["Airy 1830",6377563.396,299.3249646]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",49],PARAMETER["central_meridian",-2],PARAMETER["scale_factor",0.9996012717],PARAMETER["false_easting",999999],PARAMETER["false_northing",-100000],UNIT["metre",1],AUTHORITY["EPSG","27700"]]"#
+    let c_custom = Crs.parse(custom_bng)?
+    assert c_custom.epsg.is_none()
+}
