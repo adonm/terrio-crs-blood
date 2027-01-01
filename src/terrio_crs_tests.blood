@@ -2585,6 +2585,21 @@ priv fn fast_same_area(a: Option<[f64; 4]>, b: Option<[f64; 4]>) -> bool {
     }
 }
 
+priv fn fast_same_helmert_rates(a: Option<terrio_crs.datum.HelmertRates>, b: Option<terrio_crs.datum.HelmertRates>) -> bool {
+    match (a, b) {
+        (.None, .None) => true
+        (.Some(x), .Some(y)) =>
+            x.t.x == y.t.x && x.t.y == y.t.y && x.t.z == y.t.z
+            && x.rot.x == y.rot.x && x.rot.y == y.rot.y && x.rot.z == y.rot.z
+            && x.s == y.s
+            && x.dt.x == y.dt.x && x.dt.y == y.dt.y && x.dt.z == y.dt.z
+            && x.drot.x == y.drot.x && x.drot.y == y.drot.y && x.drot.z == y.drot.z
+            && x.ds == y.ds && x.epoch == y.epoch
+            && x.convention == y.convention && x.mode == y.mode
+        _ => false
+    }
+}
+
 priv fn fast_same_step(a: terrio_crs.datum.Step, b: terrio_crs.datum.Step) -> bool {
     match (a, b) {
         (.Cart { ell: ea, inv: ia }, .Cart { ell: eb, inv: ib }) =>
@@ -2596,7 +2611,7 @@ priv fn fast_same_step(a: terrio_crs.datum.Step, b: terrio_crs.datum.Step) -> bo
             && ha.r.r20 == hb.r.r20 && ha.r.r21 == hb.r.r21 && ha.r.r22 == hb.r.r22
             && ha.scale == hb.scale
             && ha.pivot.x == hb.pivot.x && ha.pivot.y == hb.pivot.y && ha.pivot.z == hb.pivot.z
-            && ia == ib && ra.is_none() == rb.is_none()
+            && ia == ib && fast_same_helmert_rates(ra, rb)
         (.GridPending { kind: ka, grids: ga, multiplier: ma, inv: ia }, .GridPending { kind: kb, grids: gb, multiplier: mb, inv: ib }) =>
             ka == kb && ga == gb && ma == mb && ia == ib
         _ => false
@@ -2713,7 +2728,7 @@ test "fast-path EPSG codes match catalog field by field and aliases resolve exac
     assert Crs.from_epsg_with_catalog(cat, 7843)?.is_three_d
     assert Crs.from_epsg_with_catalog(cat, 7856)?.grid_ops.len() > 0
 
-    // Transform parity at reviewer-reported datum-op mismatch points (exact metadata => identical results).
+    // Transform parity at points where the old shared-op fast path disagreed with the catalog (including NAD27 zones outside CONUS/Alaska).
     let wgs84 = Crs.from_epsg(4326)?
     let points: [(u32, f64, f64); 16] = [
         (26701, -177.0, 52.0),

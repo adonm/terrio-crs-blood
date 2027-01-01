@@ -1061,7 +1061,7 @@ priv fn fast_etrs89_utm_area(zone: u32) -> Option<[f64; 4]> {
 
 /// Build one OSGB36 Helmert operation matching the catalog's 3-step Cart-Helmert-Cart pipeline.
 priv fn fast_osgb36_op(
-    c: Crs,
+    ell: terrio_crs.math.Ell,
     name: str,
     bounds: [f64; 4],
     accuracy: f64,
@@ -1079,7 +1079,7 @@ priv fn fast_osgb36_op(
         bounds
         accuracy
         keeps_height: true
-        ..terrio_crs.datum.DatumOp.from_towgs84(c.ell, h)
+        ..terrio_crs.datum.DatumOp.from_towgs84(ell, h)
     }
 }
 
@@ -1091,13 +1091,18 @@ priv fn fast_osgb36_bng() -> Option<Crs> fails { terrio_crs.proj.CrsError } {
     let britain: [f64; 4] = [-8.74, 54.57, -0.65, 60.9]
     let lowland: [f64; 4] = [-5.34, 51.28, -2.65, 53.48]
     let kent: [f64; 4] = [-2.2, 50.53, -1.68, 50.8]
-    let op6 = fast_osgb36_op(c, "OSGB36 to WGS 84 (6)", beam, 2.0, 446.448, -125.157, 542.06, 0.15, 0.247, 0.842, -20.489)
-    let op1 = fast_osgb36_op(c, "OSGB36 to WGS 84 (1)", beam, 21.0, 375.0, -111.0, 431.0, 0.0, 0.0, 0.0, 0.0)
-    let op2 = fast_osgb36_op(c, "OSGB36 to WGS 84 (2)", england, 10.0, 371.0, -112.0, 434.0, 0.0, 0.0, 0.0, 0.0)
-    let op3 = fast_osgb36_op(c, "OSGB36 to WGS 84 (3)", england, 21.0, 371.0, -111.0, 434.0, 0.0, 0.0, 0.0, 0.0)
-    let op4 = fast_osgb36_op(c, "OSGB36 to WGS 84 (4)", britain, 18.0, 384.0, -111.0, 425.0, 0.0, 0.0, 0.0, 0.0)
-    let op5 = fast_osgb36_op(c, "OSGB36 to WGS 84 (5)", lowland, 35.0, 370.0, -108.0, 434.0, 0.0, 0.0, 0.0, 0.0)
-    let op8 = fast_osgb36_op(c, "OSGB36 to WGS 84 (8)", kent, 3.0, 370.936, -108.938, 435.682, 0.0, 0.0, 0.0, 0.0)
+    let ell = c.ell
+    let op6 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (6)", beam, 2.0, 446.448, -125.157, 542.06, 0.15, 0.247, 0.842, -20.489)
+    let op1 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (1)", beam, 21.0, 375.0, -111.0, 431.0, 0.0, 0.0, 0.0, 0.0)
+    let op2 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (2)", england, 10.0, 371.0, -112.0, 434.0, 0.0, 0.0, 0.0, 0.0)
+    let op3 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (3)", england, 21.0, 371.0, -111.0, 434.0, 0.0, 0.0, 0.0, 0.0)
+    let op4 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (4)", britain, 18.0, 384.0, -111.0, 425.0, 0.0, 0.0, 0.0, 0.0)
+    let op5 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (5)", lowland, 35.0, 370.0, -108.0, 434.0, 0.0, 0.0, 0.0, 0.0)
+    let op8 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (8)", kent, 3.0, 370.936, -108.938, 435.682, 0.0, 0.0, 0.0, 0.0)
+    let ballpark = fast_ballpark_op()
+    let ops: Vec<terrio_crs.datum.DatumOp> = [
+        op6.clone(), op1.clone(), op2.clone(), op3.clone(), op4.clone(), op5.clone(), op8.clone(), ballpark.clone(),
+    ]
     let grid9 = terrio_crs.datum.DatumOp {
         name: "OSGB36 to WGS 84 (9)"
         bounds: [-9.01, 49.75, 2.01, 61.01]
@@ -1125,22 +1130,11 @@ priv fn fast_osgb36_bng() -> Option<Crs> fails { terrio_crs.proj.CrsError } {
             towgs84: .Some([446.448, -125.157, 542.06, 0.15, 0.247, 0.842, -20.489])
             ..c.params
         }
-        ops: [op6, op1, op2, op3, op4, op5, op8, fast_ballpark_op()]
-        grid_ops: [
-            grid9,
-            fast_osgb36_op(c, "OSGB36 to WGS 84 (6)", beam, 2.0, 446.448, -125.157, 542.06, 0.15, 0.247, 0.842, -20.489),
-            fast_osgb36_op(c, "OSGB36 to WGS 84 (1)", beam, 21.0, 375.0, -111.0, 431.0, 0.0, 0.0, 0.0, 0.0),
-            fast_osgb36_op(c, "OSGB36 to WGS 84 (2)", england, 10.0, 371.0, -112.0, 434.0, 0.0, 0.0, 0.0, 0.0),
-            fast_osgb36_op(c, "OSGB36 to WGS 84 (3)", england, 21.0, 371.0, -111.0, 434.0, 0.0, 0.0, 0.0, 0.0),
-            fast_osgb36_op(c, "OSGB36 to WGS 84 (4)", britain, 18.0, 384.0, -111.0, 425.0, 0.0, 0.0, 0.0, 0.0),
-            fast_osgb36_op(c, "OSGB36 to WGS 84 (5)", lowland, 35.0, 370.0, -108.0, 434.0, 0.0, 0.0, 0.0, 0.0),
-            fast_osgb36_op(c, "OSGB36 to WGS 84 (8)", kent, 3.0, 370.936, -108.938, 435.682, 0.0, 0.0, 0.0, 0.0),
-            fast_ballpark_op(),
-        ]
+        ops
+        grid_ops: [grid9, op6, op1, op2, op3, op4, op5, op8, ballpark]
         ..c
     })
 }
-
 
 /// Flat (zero-step) catalog datum operation with explicit bounds and accuracy.
 priv fn fast_flat_op(name: str, bounds: [f64; 4], accuracy: f64) -> terrio_crs.datum.DatumOp {
