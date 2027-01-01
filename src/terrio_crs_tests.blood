@@ -2577,6 +2577,7 @@ test "WKT abbreviated authority snippets reject the catalog CRS when a stated co
     let rgf93 = nad83.replace("North_American_Datum_1983", "Reseau_Geodesique_Francais_1993")
     assert resolves_to(abbreviated_projcs(rgf93, "Lambert_Conformal_Conic_2SP", metre, 2154), 2154)
 }
+
 priv fn fast_same_area(a: Option<[f64; 4]>, b: Option<[f64; 4]>) -> bool {
     match (a, b) {
         (.None, .None) => true
@@ -2652,6 +2653,16 @@ priv fn fast_same_opt_f64(a: Option<f64>, b: Option<f64>) -> bool {
     }
 }
 
+priv fn fast_same_towgs84(a: Option<[f64; 7]>, b: Option<[f64; 7]>) -> bool {
+    match (a, b) {
+        (.None, .None) => true
+        (.Some(x), .Some(y)) =>
+            x[0] == y[0] && x[1] == y[1] && x[2] == y[2] && x[3] == y[3]
+            && x[4] == y[4] && x[5] == y[5] && x[6] == y[6]
+        _ => false
+    }
+}
+
 priv fn fast_assert_same_crs(code: u32, fast: Crs, slow: Crs) {
     assert fast.name == slow.name
     assert fast.epsg == slow.epsg
@@ -2697,6 +2708,12 @@ priv fn fast_assert_same_crs(code: u32, fast: Crs, slow: Crs) {
     assert fast.params.hyperbolic == slow.params.hyperbolic
     assert fast.params.guam == slow.params.guam
     assert fast.params.over == slow.params.over
+    if code == 27700u32 {
+        // EPSG:27700 intentionally keeps its convenience towgs84 for PROJ4 export.
+        assert fast.params.towgs84.is_some()
+    } else {
+        assert fast_same_towgs84(fast.params.towgs84, slow.params.towgs84)
+    }
     assert Crs.equivalent(fast, slow)
     assert fast.epsg == .Some(code)
 }
@@ -2730,7 +2747,7 @@ test "fast-path EPSG codes match catalog field by field and aliases resolve exac
 
     // Transform parity at points where the old shared-op fast path disagreed with the catalog (including NAD27 zones outside CONUS/Alaska).
     let wgs84 = Crs.from_epsg(4326)?
-    let points: [(u32, f64, f64); 16] = [
+    let points: [(u32, f64, f64); 17] = [
         (26701, -177.0, 52.0),
         (26710, -122.3, 50.5),
         (26712, -113.5, 53.5),
@@ -2747,6 +2764,8 @@ test "fast-path EPSG codes match catalog field by field and aliases resolve exac
         (3035, 10.0, 52.0),
         (3978, -95.0, 49.0),
         (27700, -0.1276, 51.5074),
+        // Outside all OSGB36 Helmert bounds: both fast and catalog select the ballpark op.
+        (27700, 10.0, 50.0),
     ]
     for (code, lon, lat) in points {
         let fast = Crs.from_epsg(code)?

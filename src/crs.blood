@@ -1036,6 +1036,7 @@ priv fn fast_utm_area(zone: u32, south: bool) -> Option<[f64; 4]> {
     if south {
         .Some([w, -80.0, e, 0.0])
     } else if zone == 29u32 {
+        // EPSG defines zone 29N with a slightly expanded western/northern extent in the catalog.
         .Some([-12.01, 0.0, -6.0, 84.01])
     } else {
         .Some([w, 0.0, e, 84.0])
@@ -1065,15 +1066,11 @@ priv fn fast_osgb36_op(
     name: str,
     bounds: [f64; 4],
     accuracy: f64,
-    dx: f64,
-    dy: f64,
-    dz: f64,
-    rx: f64,
-    ry: f64,
-    rz: f64,
-    ds: f64,
+    towgs84: [f64; 7],
 ) -> terrio_crs.datum.DatumOp {
-    let h = terrio_crs.datum.Helmert.from_towgs84(dx, dy, dz, rx, ry, rz, ds)
+    let h = terrio_crs.datum.Helmert.from_towgs84(
+        towgs84[0], towgs84[1], towgs84[2], towgs84[3], towgs84[4], towgs84[5], towgs84[6],
+    )
     terrio_crs.datum.DatumOp {
         name: name.clone()
         bounds
@@ -1092,13 +1089,13 @@ priv fn fast_osgb36_bng() -> Option<Crs> fails { terrio_crs.proj.CrsError } {
     let lowland: [f64; 4] = [-5.34, 51.28, -2.65, 53.48]
     let kent: [f64; 4] = [-2.2, 50.53, -1.68, 50.8]
     let ell = c.ell
-    let op6 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (6)", beam, 2.0, 446.448, -125.157, 542.06, 0.15, 0.247, 0.842, -20.489)
-    let op1 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (1)", beam, 21.0, 375.0, -111.0, 431.0, 0.0, 0.0, 0.0, 0.0)
-    let op2 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (2)", england, 10.0, 371.0, -112.0, 434.0, 0.0, 0.0, 0.0, 0.0)
-    let op3 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (3)", england, 21.0, 371.0, -111.0, 434.0, 0.0, 0.0, 0.0, 0.0)
-    let op4 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (4)", britain, 18.0, 384.0, -111.0, 425.0, 0.0, 0.0, 0.0, 0.0)
-    let op5 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (5)", lowland, 35.0, 370.0, -108.0, 434.0, 0.0, 0.0, 0.0, 0.0)
-    let op8 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (8)", kent, 3.0, 370.936, -108.938, 435.682, 0.0, 0.0, 0.0, 0.0)
+    let op6 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (6)", beam, 2.0, [446.448, -125.157, 542.06, 0.15, 0.247, 0.842, -20.489])
+    let op1 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (1)", beam, 21.0, [375.0, -111.0, 431.0, 0.0, 0.0, 0.0, 0.0])
+    let op2 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (2)", england, 10.0, [371.0, -112.0, 434.0, 0.0, 0.0, 0.0, 0.0])
+    let op3 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (3)", england, 21.0, [371.0, -111.0, 434.0, 0.0, 0.0, 0.0, 0.0])
+    let op4 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (4)", britain, 18.0, [384.0, -111.0, 425.0, 0.0, 0.0, 0.0, 0.0])
+    let op5 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (5)", lowland, 35.0, [370.0, -108.0, 434.0, 0.0, 0.0, 0.0, 0.0])
+    let op8 = fast_osgb36_op(ell, "OSGB36 to WGS 84 (8)", kent, 3.0, [370.936, -108.938, 435.682, 0.0, 0.0, 0.0, 0.0])
     let ballpark = fast_ballpark_op()
     let ops: Vec<terrio_crs.datum.DatumOp> = [
         op6.clone(), op1.clone(), op2.clone(), op3.clone(), op4.clone(), op5.clone(), op8.clone(), ballpark.clone(),
@@ -1167,10 +1164,10 @@ priv fn fast_grid_op(name: str, bounds: [f64; 4], accuracy: f64, grid: str) -> t
     }
 }
 
-/// Catalog-exact `grid_ops` list for NAD83 / Conus Albers (EPSG:5070).
-priv fn fast_conus_grid_ops() -> Vec<terrio_crs.datum.DatumOp> {
+/// Catalog-exact `grid_ops` list for NAD83 / Conus Albers (EPSG:5070), sharing its base op.
+priv fn fast_conus_grid_ops(move base_op: terrio_crs.datum.DatumOp) -> Vec<terrio_crs.datum.DatumOp> {
     [
-        fast_flat_op("NAD83 to WGS 84 (1)", [-172.54, 23.81, -47.74, 86.46], 4.0),
+        base_op,
         fast_grid_op("NAD83 to WGS 84 (38)", [-100.0, 25.83, -93.5, 34.58], 2.0, "us_noaa_ethpgn.tif"),
         fast_grid_op("NAD83 to WGS 84 (39)", [-106.66, 28.04, -100.0, 36.5], 2.0, "us_noaa_wthpgn.tif"),
         fast_grid_op("NAD83 to WGS 84 (18)", [-87.64, 24.39, -79.97, 31.01], 2.0, "us_noaa_FL.tif"),
@@ -1379,14 +1376,15 @@ priv fn from_epsg_fast(code: u32) -> Option<Crs> fails { terrio_crs.proj.CrsErro
         }
         5070 => {
             let c = Crs.from_proj("+proj=aea +lat_0=23 +lon_0=-96 +lat_1=29.5 +lat_2=45.5 +x_0=0 +y_0=0 +units=m +a=6378137.0 +rf=298.257222101")?
+            let base_op = fast_flat_op("NAD83 to WGS 84 (1)", [-172.54, 23.81, -47.74, 86.46], 4.0)
             .Some(Crs {
                 name: "NAD83 / Conus Albers"
                 epsg: .Some(5070)
                 datum_code: 6269
                 geog_code: 4269
                 area: .Some([-124.79, 24.41, -66.91, 49.38])
-                ops: [fast_flat_op("NAD83 to WGS 84 (1)", [-172.54, 23.81, -47.74, 86.46], 4.0)]
-                grid_ops: fast_conus_grid_ops()
+                ops: [base_op.clone()]
+                grid_ops: fast_conus_grid_ops(move base_op)
                 ..c
             })
         }
