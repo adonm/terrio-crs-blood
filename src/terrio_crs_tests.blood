@@ -2577,43 +2577,186 @@ test "WKT abbreviated authority snippets reject the catalog CRS when a stated co
     let rgf93 = nad83.replace("North_American_Datum_1983", "Reseau_Geodesique_Francais_1993")
     assert resolves_to(abbreviated_projcs(rgf93, "Lambert_Conformal_Conic_2SP", metre, 2154), 2154)
 }
+priv fn fast_same_area(a: Option<[f64; 4]>, b: Option<[f64; 4]>) -> bool {
+    match (a, b) {
+        (.None, .None) => true
+        (.Some(x), .Some(y)) => x[0] == y[0] && x[1] == y[1] && x[2] == y[2] && x[3] == y[3]
+        _ => false
+    }
+}
 
+priv fn fast_same_step(a: terrio_crs.datum.Step, b: terrio_crs.datum.Step) -> bool {
+    match (a, b) {
+        (.Cart { ell: ea, inv: ia }, .Cart { ell: eb, inv: ib }) =>
+            ea.a == eb.a && ea.es == eb.es && ea.e == eb.e && ea.one_es == eb.one_es && ia == ib
+        (.Helmert { h: ha, inv: ia, rates: ra }, .Helmert { h: hb, inv: ib, rates: rb }) =>
+            ha.t.x == hb.t.x && ha.t.y == hb.t.y && ha.t.z == hb.t.z
+            && ha.r.r00 == hb.r.r00 && ha.r.r01 == hb.r.r01 && ha.r.r02 == hb.r.r02
+            && ha.r.r10 == hb.r.r10 && ha.r.r11 == hb.r.r11 && ha.r.r12 == hb.r.r12
+            && ha.r.r20 == hb.r.r20 && ha.r.r21 == hb.r.r21 && ha.r.r22 == hb.r.r22
+            && ha.scale == hb.scale
+            && ha.pivot.x == hb.pivot.x && ha.pivot.y == hb.pivot.y && ha.pivot.z == hb.pivot.z
+            && ia == ib && ra.is_none() == rb.is_none()
+        (.GridPending { kind: ka, grids: ga, multiplier: ma, inv: ia }, .GridPending { kind: kb, grids: gb, multiplier: mb, inv: ib }) =>
+            ka == kb && ga == gb && ma == mb && ia == ib
+        _ => false
+    }
+}
 
-test "fast-path national EPSG codes match embedded catalog and aliases (EPSG:900913, CRS:84)" {
+priv fn fast_same_ops(a: Vec<terrio_crs.datum.DatumOp>, b: Vec<terrio_crs.datum.DatumOp>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        let oa = a[i]
+        let ob = b[i]
+        if oa.name != ob.name
+            || oa.accuracy != ob.accuracy
+            || oa.offshore != ob.offshore
+            || oa.ballpark != ob.ballpark
+            || oa.keeps_height != ob.keeps_height
+            || oa.has_grid != ob.has_grid
+            || oa.steps.len() != ob.steps.len()
+            || oa.bounds[0] != ob.bounds[0]
+            || oa.bounds[1] != ob.bounds[1]
+            || oa.bounds[2] != ob.bounds[2]
+            || oa.bounds[3] != ob.bounds[3]
+        {
+            return false
+        }
+        for k in 0u64..oa.steps.len() {
+            if !fast_same_step(oa.steps[k], ob.steps[k]) { return false }
+        }
+    }
+    true
+}
+
+priv fn fast_same_opt_f64(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (.None, .None) => true
+        (.Some(x), .Some(y)) => x == y
+        _ => false
+    }
+}
+
+priv fn fast_assert_same_crs(code: u32, fast: Crs, slow: Crs) {
+    assert fast.name == slow.name
+    assert fast.epsg == slow.epsg
+    assert fast.proj_spec == slow.proj_spec
+    assert fast.datum_code == slow.datum_code
+    assert fast.geog_code == slow.geog_code
+    assert fast.is_geographic == slow.is_geographic
+    assert fast.is_geocentric == slow.is_geocentric
+    assert fast.is_three_d == slow.is_three_d
+    assert fast.is_dynamic == slow.is_dynamic
+    assert fast.north_east_axes == slow.north_east_axes
+    assert fast.axis_swap_xy == slow.axis_swap_xy
+    assert fast.axis_neg_x == slow.axis_neg_x
+    assert fast.axis_neg_y == slow.axis_neg_y
+    assert fast.is_geocentric_lat == slow.is_geocentric_lat
+    assert fast.rotated_pole.is_none() == slow.rotated_pole.is_none()
+    assert fast.vertical.is_none() == slow.vertical.is_none()
+    assert fast_same_area(fast.area, slow.area)
+    assert fast_same_ops(fast.ops, slow.ops)
+    assert fast_same_ops(fast.grid_ops, slow.grid_ops)
+    assert fast.ell.a == slow.ell.a && fast.ell.es == slow.ell.es && fast.ell.e == slow.ell.e && fast.ell.one_es == slow.ell.one_es
+    assert fast.lam0 == slow.lam0
+    assert fast.x0 == slow.x0
+    assert fast.y0 == slow.y0
+    assert fast.to_meter == slow.to_meter
+    assert fast.to_deg == slow.to_deg
+    assert fast.pm_rad == slow.pm_rad
+    assert fast.params.lat_0 == slow.params.lat_0
+    assert fast_same_opt_f64(fast.params.lat_1, slow.params.lat_1)
+    assert fast_same_opt_f64(fast.params.lat_2, slow.params.lat_2)
+    assert fast_same_opt_f64(fast.params.lat_ts, slow.params.lat_ts)
+    assert fast.params.k_0 == slow.params.k_0
+    assert fast_same_opt_f64(fast.params.lonc, slow.params.lonc)
+    assert fast_same_opt_f64(fast.params.alpha, slow.params.alpha)
+    assert fast_same_opt_f64(fast.params.gamma, slow.params.gamma)
+    assert fast_same_opt_f64(fast.params.lon_1, slow.params.lon_1)
+    assert fast_same_opt_f64(fast.params.lon_2, slow.params.lon_2)
+    assert fast_same_opt_f64(fast.params.h, slow.params.h)
+    assert fast.params.sweep_x == slow.params.sweep_x
+    assert fast.params.no_rot == slow.params.no_rot
+    assert fast.params.no_uoff == slow.params.no_uoff
+    assert fast.params.czech == slow.params.czech
+    assert fast.params.hyperbolic == slow.params.hyperbolic
+    assert fast.params.guam == slow.params.guam
+    assert fast.params.over == slow.params.over
+    assert Crs.equivalent(fast, slow)
+    assert fast.epsg == .Some(code)
+}
+
+test "fast-path EPSG codes match catalog field by field and aliases resolve exactly" {
     let cat = terrio_crs.epsg.EpsgCatalog.load()?
-    let checks: [(u32, f64, f64); 11] = [
+    let fast_codes: Vec<u32> = [4326, 3857, 900913, 2154, 4258, 3035, 2193, 3006, 27700, 5070]
+    for c in 32601u32..32661u32 { fast_codes.push(c) }
+    for c in 32701u32..32761u32 { fast_codes.push(c) }
+    for c in 25828u32..25838u32 { fast_codes.push(c) }
+    for code in fast_codes {
+        let Some(fast) = from_epsg_fast(code)? else { assert false; return }
+        let slow = Crs.from_epsg_with_catalog(cat, code)?
+        fast_assert_same_crs(if code == 900913u32 { 3857u32 } else { code }, fast, slow)
+        let resolved = Crs.from_epsg(code)?
+        fast_assert_same_crs(if code == 900913u32 { 3857u32 } else { code }, resolved, slow)
+    }
+
+    // Codes with per-zone operation/grid lists delegate to the catalog instead of approximating.
+    let catalog_codes: Vec<u32> = [4269, 7844, 26701, 26710, 26711, 26712, 26717, 26720, 26910, 7846, 7856, 3978, 25838]
+    for code in catalog_codes {
+        assert from_epsg_fast(code)? is .None
+        let via_catalog = Crs.from_epsg(code)?
+        let direct = Crs.from_epsg_with_catalog(cat, code)?
+        fast_assert_same_crs(code, via_catalog, direct)
+    }
+    // EPSG:7844 is GDA2020 geographic 2D (7843 is the geographic 3D CRS).
+    assert !Crs.from_epsg_with_catalog(cat, 7844)?.is_three_d
+    assert Crs.from_epsg_with_catalog(cat, 7843)?.is_three_d
+    assert Crs.from_epsg_with_catalog(cat, 7856)?.grid_ops.len() > 0
+
+    // Transform parity at reviewer-reported datum-op mismatch points (exact metadata => identical results).
+    let wgs84 = Crs.from_epsg(4326)?
+    let points: [(u32, f64, f64); 16] = [
+        (26701, -177.0, 52.0),
+        (26710, -122.3, 50.5),
+        (26712, -113.5, 53.5),
+        (26717, -79.4, 45.5),
+        (26720, -66.0, 18.0),
         (4269, -122.3321, 47.6062),
-        (4258, 10.0, 50.0),
         (7844, 151.2093, -33.8688),
-        (26910, -122.3321, 47.6062),
+        (7846, 147.0, -35.0),
+        (4258, 10.0, 50.0),
         (25832, 8.5417, 47.3769),
-        (7856, 151.2093, -33.8688),
-        (26711, -118.2437, 34.0522),
+        (25838, 38.0, 39.0),
         (2193, 174.7633, -36.8485),
         (3006, 18.0686, 59.3293),
         (3035, 10.0, 52.0),
         (3978, -95.0, 49.0),
+        (27700, -0.1276, 51.5074),
     ]
-    let wgs84 = Crs.from_epsg(4326)?
-    for (code, lon, lat) in checks {
+    for (code, lon, lat) in points {
         let fast = Crs.from_epsg(code)?
         let slow = Crs.from_epsg_with_catalog(cat, code)?
-        assert fast.epsg == .Some(code)
-        assert fast.north_east_axes == slow.north_east_axes
-        let tf_fast = Transform.new(wgs84, fast)
-        let tf_slow = Transform.new(wgs84, slow)
-        let p_fast = Transform.transform_2d(tf_fast, lon, lat)?
-        let p_slow = Transform.transform_2d(tf_slow, lon, lat)?
-        assert_near(p_fast.x, p_slow.x, 1e-4)
-        assert_near(p_fast.y, p_slow.y, 1e-4)
+        let p_fast = Transform.transform_2d(Transform.new(wgs84, fast), lon, lat)?
+        let p_slow = Transform.transform_2d(Transform.new(wgs84, slow), lon, lat)?
+        assert_near(p_fast.x, p_slow.x, 1e-9)
+        assert_near(p_fast.y, p_slow.y, 1e-9)
+        let inv_fast = Transform.transform_2d(Transform.new(fast, wgs84), p_fast.x, p_fast.y)?
+        let inv_slow = Transform.transform_2d(Transform.new(slow, wgs84), p_slow.x, p_slow.y)?
+        assert_near(inv_fast.x, inv_slow.x, 1e-9)
+        assert_near(inv_fast.y, inv_slow.y, 1e-9)
     }
-    // Legacy Web Mercator & OGC CRS:84 aliases
+
+    // Legacy Web Mercator & OGC CRS:84 aliases (case-insensitive).
     let c900913 = Crs.parse("EPSG:900913")?
     assert c900913.epsg == .Some(3857)
+    assert c900913.name == Crs.from_epsg_with_catalog(cat, 3857)?.name
     let c_crs84 = Crs.parse("CRS:84")?
     assert c_crs84.epsg == .Some(4326) && !c_crs84.north_east_axes
+    assert Crs.parse("crs:84")?.epsg == .Some(4326)
+    assert Crs.parse("OGC:CRS84")?.epsg == .Some(4326)
     assert Crs.parse_with_catalog(cat, "EPSG:900913")?.epsg == .Some(3857)
     assert !Crs.parse_with_catalog(cat, "CRS:84")?.north_east_axes
+    assert !Crs.parse_with_catalog(cat, "crs:84")?.north_east_axes
 
     // In authority order, CRS:84 is lon/lat while EPSG:4326 is lat/lon.
     let authority = TransformOptions { always_xy: false, ..TransformOptions.default() }
