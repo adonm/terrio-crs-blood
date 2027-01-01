@@ -1224,7 +1224,9 @@ priv fn fast_conus_grid_ops(move base_op: terrio_crs.datum.DatumOp) -> Vec<terri
 /// dynamic/3D flags, area of use, operations, and grid operations; EPSG:27700 additionally keeps
 /// its convenience `params.towgs84` for PROJ4 export). Codes with large per-zone operation lists
 /// (NAD27, NAD83, GDA2020, EPSG:3978, and EPSG:25838) return `.None` so the catalog supplies
-/// their exact definitions.
+/// their exact definitions. Note: `27700` and `5070` rebuild their catalog op/grid-op vectors on
+/// each call (far cheaper than decompressing the catalog and within the VM memory budget; callers
+/// in hot loops can reuse the returned `Crs`).
 priv fn from_epsg_fast(code: u32) -> Option<Crs> fails { terrio_crs.proj.CrsError } {
     if code >= 32601 && code <= 32660 {
         let zone = code - 32600

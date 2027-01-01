@@ -2684,6 +2684,7 @@ priv fn fast_assert_same_crs(code: u32, fast: Crs, slow: Crs) {
     assert fast_same_ops(fast.ops, slow.ops)
     assert fast_same_ops(fast.grid_ops, slow.grid_ops)
     assert fast.ell.a == slow.ell.a && fast.ell.es == slow.ell.es && fast.ell.e == slow.ell.e && fast.ell.one_es == slow.ell.one_es
+    assert terrio_crs.proj.Projection.method_name(fast.proj) == terrio_crs.proj.Projection.method_name(slow.proj)
     assert fast.lam0 == slow.lam0
     assert fast.x0 == slow.x0
     assert fast.y0 == slow.y0
@@ -2745,29 +2746,20 @@ test "fast-path EPSG codes match catalog field by field and aliases resolve exac
     assert Crs.from_epsg_with_catalog(cat, 7843)?.is_three_d
     assert Crs.from_epsg_with_catalog(cat, 7856)?.grid_ops.len() > 0
 
-    // Transform parity at points where the old shared-op fast path disagreed with the catalog (including NAD27 zones outside CONUS/Alaska).
+    // Transform parity between fast-path CRSs and their catalog definitions.
     let wgs84 = Crs.from_epsg(4326)?
-    let points: [(u32, f64, f64); 17] = [
-        (26701, -177.0, 52.0),
-        (26710, -122.3, 50.5),
-        (26712, -113.5, 53.5),
-        (26717, -79.4, 45.5),
-        (26720, -66.0, 18.0),
-        (4269, -122.3321, 47.6062),
-        (7844, 151.2093, -33.8688),
-        (7846, 147.0, -35.0),
+    let fast_points: [(u32, f64, f64); 8] = [
         (4258, 10.0, 50.0),
         (25832, 8.5417, 47.3769),
-        (25838, 38.0, 39.0),
+        (2154, 2.3522, 48.8566),
         (2193, 174.7633, -36.8485),
         (3006, 18.0686, 59.3293),
         (3035, 10.0, 52.0),
-        (3978, -95.0, 49.0),
         (27700, -0.1276, 51.5074),
         // Outside all OSGB36 Helmert bounds: both fast and catalog select the ballpark op.
         (27700, 10.0, 50.0),
     ]
-    for (code, lon, lat) in points {
+    for (code, lon, lat) in fast_points {
         let fast = Crs.from_epsg(code)?
         let slow = Crs.from_epsg_with_catalog(cat, code)?
         let p_fast = Transform.transform_2d(Transform.new(wgs84, fast), lon, lat)?
@@ -2779,6 +2771,43 @@ test "fast-path EPSG codes match catalog field by field and aliases resolve exac
         assert_near(inv_fast.x, inv_slow.x, 1e-9)
         assert_near(inv_fast.y, inv_slow.y, 1e-9)
     }
+
+    // Independent analytical origin checks for the newly added national fast-path projections.
+    let origin_checks: [(u32, f64, f64, f64, f64); 4] = [
+        (2193, 173.0, 0.0, 1600000.0, 10000000.0),
+        (3006, 15.0, 0.0, 500000.0, 0.0),
+        (3035, 10.0, 52.0, 4321000.0, 3210000.0),
+        (25832, 9.0, 0.0, 500000.0, 0.0),
+    ]
+    for (code, lon, lat, exp_x, exp_y) in origin_checks {
+        let pt = Transform.transform_2d(Transform.new(wgs84, Crs.from_epsg(code)?), lon, lat)?
+        assert_near(pt.x, exp_x, 1e-6)
+        assert_near(pt.y, exp_y, 1e-6)
+    }
+
+    // Independent datum-op checks: EPSG:27700 selects Helmert in-area and zero-shift ballpark out-of-area.
+    let no_ballpark = TransformOptions { always_xy: true, allow_ballpark: false }
+    let bng = Crs.from_epsg(27700)?
+    let bng_ballpark_ref = Crs.from_proj("+proj=tmerc +lat_0=49 +lon_0=-2 +k=0.9996012717 +x_0=400000 +y_0=-100000 +ellps=airy +units=m")?
+    let bng_out_default = Transform.transform_2d(Transform.new(wgs84, bng), 10.0, 50.0)?
+    let bng_out_ref = Transform.transform_2d(Transform.new(wgs84, bng_ballpark_ref), 10.0, 50.0)?
+    assert_near(bng_out_default.x, bng_out_ref.x, 1e-6)
+    assert_near(bng_out_default.y, bng_out_ref.y, 1e-6)
+    let bng_out_strict = Transform.transform_2d(Transform.with_options(wgs84, bng, no_ballpark), 10.0, 50.0)?
+    assert std.f64.abs(bng_out_default.x - bng_out_strict.x) > 50.0
+
+    // Independent NAD27 regional shift checks (confirming catalog delegation selects regional
+    // Helmert/ballpark ops rather than a single CONUS-west shift).
+    let p_adak = Transform.transform_2d(Transform.new(wgs84, Crs.from_epsg(26701)?), -177.0, 52.0)?
+    let aleutian_ref = Crs.from_proj("+proj=utm +zone=1 +ellps=clrk66 +towgs84=-2,152,149 +units=m")?
+    let p_adak_ref = Transform.transform_2d(Transform.new(wgs84, aleutian_ref), -177.0, 52.0)?
+    assert_near(p_adak.x, p_adak_ref.x, 1e-6)
+    assert_near(p_adak.y, p_adak_ref.y, 1e-6)
+    let p_pr = Transform.transform_2d(Transform.new(wgs84, Crs.from_epsg(26720)?), -66.0, 18.0)?
+    let utm20_ballpark = Crs.from_proj("+proj=utm +zone=20 +ellps=clrk66 +units=m")?
+    let p_pr_ref = Transform.transform_2d(Transform.new(wgs84, utm20_ballpark), -66.0, 18.0)?
+    assert_near(p_pr.x, p_pr_ref.x, 1e-6)
+    assert_near(p_pr.y, p_pr_ref.y, 1e-6)
 
     // Legacy Web Mercator & OGC CRS:84 aliases (case-insensitive).
     let c900913 = Crs.parse("EPSG:900913")?
